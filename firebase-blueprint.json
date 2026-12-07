@@ -1,0 +1,605 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized second admin record verified by passcode",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "passcode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "passcode", "createdAt"]
+    },
+    "SecondAdminStatus": {
+      "title": "SecondAdminStatus",
+      "description": "Owner-controlled block/unblock state for the second admin panel",
+      "type": "object",
+      "properties": {
+        "blocked": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["blocked", "updatedAt"]
+    },
+    "SecondAdminSecret": {
+      "title": "SecondAdminSecret",
+      "description": "Owner-managed passcode configuration for the second admin panel",
+      "type": "object",
+      "properties": {
+        "passcode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["passcode", "updatedAt"]
+    },
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Private player account, wallet balance, and progression state",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "num": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "pattern": "^(|[0-9+]{10,20})$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "gmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "coins": {
+          "type": "number"
+        },
+        "bonusCoins": {
+          "type": "number"
+        },
+        "pkr": {
+          "type": "number"
+        },
+        "xp": {
+          "type": "number"
+        },
+        "inGameUid": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "team": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "pic": {
+          "type": "string",
+          "maxLength": 45000
+        },
+        "streakDays": {
+          "type": "number"
+        },
+        "lastStreakDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "claimedTasks": {
+          "type": "array",
+          "description": "Bounded list of claimed weekly task IDs"
+        },
+        "adClaimsCount": {
+          "type": "number"
+        },
+        "adClaimsDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "adClaimsToday": {
+          "type": "number"
+        },
+        "lastSpinDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "spinsToday": {
+          "type": "number"
+        },
+        "wins": {
+          "type": "number"
+        },
+        "joinsCount": {
+          "type": "number"
+        },
+        "referralsCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "num",
+        "name",
+        "gmail",
+        "coins",
+        "pkr",
+        "xp",
+        "inGameUid",
+        "team",
+        "pic",
+        "streakDays",
+        "lastStreakDate",
+        "claimedTasks",
+        "adClaimsCount",
+        "wins",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Tournament": {
+      "title": "Tournament",
+      "description": "Competitive esports tournament lobby",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "type": {
+          "type": "string",
+          "enum": ["BR", "BR Duo", "CS", "Lone Wolf", "Solo", "Duo", "Daily Scrims"]
+        },
+        "entry": {
+          "type": "number"
+        },
+        "prize": {
+          "type": "number"
+        },
+        "time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "slotsTotal": {
+          "type": "number"
+        },
+        "slotsFilled": {
+          "type": "number"
+        },
+        "startAtMs": {
+          "type": "number"
+        },
+        "roomId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "roomPass": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "closed", "live", "ended"]
+        },
+        "perKill": {
+          "type": "number"
+        },
+        "positionPrizes": {
+          "type": "array",
+          "description": "1st to 20th position PKR prizes for Battle Royale"
+        },
+        "results": {
+          "type": "array",
+          "description": "Published per-match result entries (winners and 0-score participants, no PII)"
+        },
+        "resultsPublished": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "type",
+        "entry",
+        "prize",
+        "time",
+        "platform",
+        "slotsTotal",
+        "slotsFilled",
+        "startAtMs",
+        "roomId",
+        "roomPass",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JoinedTournament": {
+      "title": "JoinedTournament",
+      "description": "Player tournament entry and settlement record",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "num": {
+          "type": "string",
+          "maxLength": 25
+        },
+        "playerName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "playerInGameUid": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "partnerName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "partnerInGameUid": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "tourId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tour": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "type": {
+          "type": "string",
+          "enum": ["BR", "BR Duo", "CS", "Lone Wolf", "Solo", "Duo", "Daily Scrims"]
+        },
+        "entry": {
+          "type": "number"
+        },
+        "prize": {
+          "type": "number"
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "roomId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "roomPass": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "payoutAmount": {
+          "type": "number"
+        },
+        "payoutTokens": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "playerUid",
+        "num",
+        "playerName",
+        "tourId",
+        "tour",
+        "type",
+        "entry",
+        "prize",
+        "time",
+        "roomId",
+        "roomPass",
+        "settled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DepositRequest": {
+      "title": "DepositRequest",
+      "description": "Coin deposit verification request",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "num": {
+          "type": "string",
+          "maxLength": 25
+        },
+        "playerName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "amount": {
+          "type": "number"
+        },
+        "bonus": {
+          "type": "number"
+        },
+        "tid": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 60
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Approved", "Rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "playerUid",
+        "num",
+        "playerName",
+        "amount",
+        "bonus",
+        "fileName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WithdrawRequest": {
+      "title": "WithdrawRequest",
+      "description": "PKR winnings withdrawal request",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "num": {
+          "type": "string",
+          "maxLength": 25
+        },
+        "playerName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "targetNumber": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 25
+        },
+        "amount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Approved", "Rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "playerUid",
+        "num",
+        "playerName",
+        "targetNumber",
+        "amount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CoinTransfer": {
+      "title": "CoinTransfer",
+      "description": "Player-to-player coin transfer request",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromNum": {
+          "type": "string",
+          "maxLength": 25
+        },
+        "fromName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Completed", "Rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "fromUid",
+        "fromNum",
+        "fromName",
+        "to",
+        "amount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Passcode-verified second admin grants keyed by user UID"
+    },
+    "/settings/secondAdminStatus": {
+      "schema": { "$ref": "#/entities/SecondAdminStatus" },
+      "description": "Owner-controlled block status for the second admin panel"
+    },
+    "/settings/secondAdminSecret": {
+      "schema": { "$ref": "#/entities/SecondAdminSecret" },
+      "description": "Owner-managed passcode for second admin panel verification"
+    },
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Private player profiles and wallet balances keyed by Firebase Auth UID"
+    },
+    "/tournaments/{tourId}": {
+      "schema": { "$ref": "#/entities/Tournament" },
+      "description": "Active tournament lobbies visible to verified players"
+    },
+    "/joins/{joinId}": {
+      "schema": { "$ref": "#/entities/JoinedTournament" },
+      "description": "Player tournament entries"
+    },
+    "/deposits/{depositId}": {
+      "schema": { "$ref": "#/entities/DepositRequest" },
+      "description": "Deposit verification requests"
+    },
+    "/withdrawals/{withdrawId}": {
+      "schema": { "$ref": "#/entities/WithdrawRequest" },
+      "description": "PKR withdrawal requests"
+    },
+    "/transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/CoinTransfer" },
+      "description": "Coin transfer records"
+    }
+  }
+}

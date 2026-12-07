@@ -1,0 +1,8 @@
+{
+  "name": "Battle Arena PK - Omega",
+  "description": "Mobile esports tournament arena, rewards hub, and coin wallet for Battle Royale, Clash Squad, and Lone Wolf players.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
