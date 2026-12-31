@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useState} from 'react';
-import {Home, ShieldCheck, Target, User, Wallet, X} from 'lucide-react';
-import {AIAssistantModal} from './components/AIAssistantModal';
+import {Home, ShieldCheck, Target, Trophy, User, Wallet, X} from 'lucide-react';
 import {HomeView} from './components/HomeView';
+import {LeaderboardView} from './components/LeaderboardView';
 import {LoginView} from './components/LoginView';
 import {MatchResultModal} from './components/MatchResultModal';
 import {OwnerPanelView} from './components/OwnerPanelView';
@@ -10,6 +10,7 @@ import {RoomModal} from './components/RoomModal';
 import {SecondAdminView} from './components/SecondAdminView';
 import {TasksView} from './components/TasksView';
 import {WalletView} from './components/WalletView';
+import {OMEGA_LOGO_URL} from './data/initialData';
 import {useArenaStore} from './hooks/useArenaStore';
 import type {AppPage, JoinedTournament, PanelMode, Tournament} from './types';
 
@@ -52,10 +53,11 @@ export default function App() {
   const [activePage, setActivePage] = useState<AppPage>('home');
   const [selectedRoom, setSelectedRoom] = useState<JoinedTournament | null>(null);
   const [selectedResultTour, setSelectedResultTour] = useState<Tournament | null>(null);
-  const [aiHelpOpen, setAiHelpOpen] = useState(false);
 
   useEffect(() => {
-    const syncPanel = () => setPanelMode(detectPanelMode());
+    const syncPanel = () => {
+      setPanelMode(detectPanelMode());
+    };
     window.addEventListener('popstate', syncPanel);
     window.addEventListener('hashchange', syncPanel);
     return () => {
@@ -99,7 +101,7 @@ export default function App() {
   const isFullySignedIn = Boolean(store.firebaseUser && store.user);
 
   const currentPage: AppPage = isFullySignedIn
-    ? activePage === 'login'
+    ? activePage === 'login' || activePage === 'squad'
       ? 'home'
       : activePage
     : 'login';
@@ -114,11 +116,11 @@ export default function App() {
   };
 
   const handleShareReferral = async (code: string) => {
-    const shareText = `Join Battle Arena PK - Omega with my referral code ${code} and get 15 free Coins!`;
+    const shareText = `Join Zero E-Sports Official with my referral code ${code} and get 15 free Coins!`;
     if (navigator.share) {
       try {
         await navigator.share({
-          title: 'Battle Arena PK - Omega',
+          title: 'Zero E-Sports Official',
           text: shareText,
         });
         return;
@@ -129,8 +131,13 @@ export default function App() {
     await handleCopy(code, 'Referral code');
   };
 
-  const navItems: {id: Exclude<AppPage, 'login'>; label: string; icon: typeof Home}[] = [
-    {id: 'home', label: 'Home', icon: Home},
+  const navItems: {
+    id: Exclude<AppPage, 'login'>;
+    label: string;
+    icon: typeof Home;
+  }[] = [
+    {id: 'home', label: 'Matches', icon: Home},
+    {id: 'leaderboard', label: 'Ranks', icon: Trophy},
     {id: 'tasks', label: 'Tasks', icon: Target},
     {id: 'wallet', label: 'Wallet', icon: Wallet},
     {id: 'profile', label: 'Profile', icon: User},
@@ -158,7 +165,7 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen bg-[#0A0B0F] text-[#F4F4F6] ${
+      className={`min-h-screen bg-transparent text-[#F4F4F6] ${
         panelMode === 'player' && isFullySignedIn ? 'pb-20 md:pb-10' : 'pb-10'
       }`}
     >
@@ -167,7 +174,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed left-1/2 top-4 z-50 flex w-[92%] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-[#191C26] px-4 py-3 text-xs font-semibold text-white shadow-2xl"
+          className="arena-edge-glow fixed left-1/2 top-4 z-50 flex w-[92%] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-xl border border-white/15 bg-[#13151D] px-4 py-3 text-xs font-semibold text-white"
         >
           <span>{store.toast.text}</span>
           <button
@@ -182,20 +189,36 @@ export default function App() {
       )}
 
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0E1016]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#06070A]/90 backdrop-blur-md">
         <div className="mx-auto flex h-12 max-w-6xl items-center justify-between gap-8 px-4 md:h-16 md:px-6">
           <button
             type="button"
             onClick={() => {
               if (panelMode === 'player' && isFullySignedIn) setActivePage('home');
             }}
-            className="font-display shrink-0 whitespace-nowrap text-lg font-bold tracking-wide text-[#FF7A1A] md:text-2xl"
+            className="font-display flex shrink-0 items-center gap-2.5 whitespace-nowrap text-lg font-extrabold tracking-wide md:text-2xl"
           >
-            {panelMode === 'owner'
-              ? 'Battle Arena · Owner'
-              : panelMode === 'admin2'
-                ? 'Battle Arena · Admin 2'
-                : 'Battle Arena PK'}
+            <img
+              src={OMEGA_LOGO_URL}
+              alt="Zero E-Sports Official"
+              className="arena-logo-motion h-9 w-9 rounded-xl border-2 border-[#FF6B00]/80 bg-[#0A0B0F] object-cover ring-1 ring-amber-400/40 shadow-lg shadow-[#FF6B00]/30 md:h-10 md:w-10"
+            />
+            {panelMode === 'owner' ? (
+              <span className="text-white">
+                Zero E-Sports <span className="hidden sm:inline">Official </span>
+                <span className="text-amber-300">· Owner</span>
+              </span>
+            ) : panelMode === 'admin2' ? (
+              <span className="text-white">
+                Zero E-Sports <span className="hidden sm:inline">Official </span>
+                <span className="text-amber-300">· Admin 2</span>
+              </span>
+            ) : (
+              <span className="text-white">
+                Zero <span className="text-amber-400">E-Sports</span>
+                <span className="ml-1 hidden text-zinc-200 sm:inline">Official</span>
+              </span>
+            )}
           </button>
 
           {panelMode === 'player' && isFullySignedIn ? (
@@ -210,7 +233,7 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setActivePage(item.id)}
-                    className={`shrink-0 whitespace-nowrap border-b-2 py-1 text-sm font-medium transition-colors ${
+                    className={`shrink-0 whitespace-nowrap border-b-2 py-1 text-sm font-extrabold transition-colors ${
                       isActive
                         ? 'border-[#FF6B00] text-white'
                         : 'border-transparent text-zinc-400 hover:text-white'
@@ -231,15 +254,19 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActivePage('wallet')}
-                  className="font-mono-num min-h-[36px] shrink-0 whitespace-nowrap rounded-xl border border-white/15 bg-[#191C26] px-3 py-1.5 text-xs font-extrabold text-white transition-colors hover:border-[#FF6B00] md:min-h-[40px] md:px-4"
+                  className="font-mono-num min-h-[36px] shrink-0 whitespace-nowrap rounded-xl border border-white/15 bg-[#13151D] px-3 py-1.5 text-xs font-extrabold transition-colors hover:border-[#FF6B00] md:min-h-[40px] md:px-4"
                 >
-                  Rs {store.user.pkr} · {store.user.coins + store.user.bonusCoins} Tokens
+                  <span className="text-emerald-400">Rs {store.user.pkr}</span>
+                  <span className="mx-1.5 text-zinc-500">·</span>
+                  <span className="text-amber-300">
+                    {store.user.coins + store.user.bonusCoins} Tokens
+                  </span>
                 </button>
               ) : !store.firebaseUser ? (
                 <button
                   type="button"
                   onClick={() => void store.signInWithGoogle()}
-                  className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-3.5 py-1.5 text-xs font-extrabold text-white shadow-md shadow-[#FF6B00]/20 md:min-h-[40px] md:px-4"
+                  className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-3.5 py-1.5 text-xs font-extrabold text-white md:min-h-[40px] md:px-4"
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
                   Sign In with Google
@@ -250,7 +277,7 @@ export default function App() {
                 </span>
               )
             ) : (
-              <span className="whitespace-nowrap text-xs font-semibold text-zinc-400">
+              <span className="whitespace-nowrap text-xs font-semibold text-zinc-300">
                 {panelMode === 'owner' ? 'Owner Console' : 'Second Admin'}
               </span>
             )}
@@ -280,22 +307,32 @@ export default function App() {
             wds={store.wds}
             transfers={store.transfers}
             joins={store.joins}
+            leaderboard={store.leaderboard}
+            siteSettings={store.siteSettings}
+            onUpdateSiteSettings={store.ownerUpdateSiteSettings}
             onGoogleSignIn={store.signInWithGoogle}
             onLogout={store.logout}
             onCopy={handleCopy}
             onOpenPlayerApp={() => switchPanel('player')}
             onToggleSecondAdminBlocked={store.ownerSetSecondAdminBlocked}
             onAdjustPlayerCoins={store.ownerAdjustPlayerCoins}
+            onZeroPlayerTokens={store.ownerZeroPlayerTokens}
+            onZeroAllPlayersTokens={store.ownerZeroAllPlayersTokens}
+            onResetPlayerStats={store.ownerResetPlayerStats}
+            onRemoveLeaderboardEntry={store.ownerRemoveFromLeaderboard}
+            onClearEntireLeaderboard={store.ownerClearEntireLeaderboard}
             onSeedStarterTournaments={store.adminSeedStarterTournaments}
             onAddTournament={store.adminAddTournament}
             onUpdateTournamentRoom={store.adminUpdateTournamentRoom}
             onSetTournamentStatus={store.adminSetTournamentStatus}
             onDeleteTournament={store.adminDeleteTournament}
+            onCancelTournament={store.adminCancelTournament}
             onApproveDeposit={store.adminApproveDeposit}
             onRejectDeposit={store.adminRejectDeposit}
             onApproveWithdraw={store.adminApproveWithdraw}
             onRejectWithdraw={store.adminRejectWithdraw}
             onSettleJoinWin={store.adminSettleJoinWin}
+            onSettleMatchBatch={store.adminSettleMatchBatch}
             onPublishMatchResults={store.adminPublishMatchResults}
             onProcessTransfer={store.adminProcessTransfer}
           />
@@ -314,7 +351,9 @@ export default function App() {
             onUpdateTournamentRoom={store.adminUpdateTournamentRoom}
             onSetTournamentStatus={store.adminSetTournamentStatus}
             onDeleteTournament={store.adminDeleteTournament}
+            onCancelTournament={store.adminCancelTournament}
             onSettleJoinWin={store.adminSettleJoinWin}
+            onSettleMatchBatch={store.adminSettleMatchBatch}
             onPublishMatchResults={store.adminPublishMatchResults}
           />
         ) : (
@@ -322,6 +361,7 @@ export default function App() {
             {currentPage === 'login' && (
               <LoginView
                 firebaseUser={store.firebaseUser}
+                siteSettings={store.siteSettings}
                 onGoogleSignIn={store.signInWithGoogle}
                 onCompleteOnboarding={async (params) => {
                   const ok = await store.completeOnboarding(params);
@@ -329,7 +369,6 @@ export default function App() {
                   return ok;
                 }}
                 onLogout={store.logout}
-                onOpenAiHelp={() => setAiHelpOpen(true)}
               />
             )}
 
@@ -338,14 +377,20 @@ export default function App() {
                 tours={store.tours}
                 joins={store.joins}
                 userUid={store.user.uid}
+                siteSettings={store.siteSettings}
                 defaultPlayerName={store.user.name}
                 defaultPlayerUid={store.user.inGameUid}
-                onNavigate={(page) => setActivePage(page)}
+                defaultTeamName={store.user.team}
                 onJoinTournament={store.joinTournament}
                 onOpenRoom={(joined) => setSelectedRoom(joined)}
-                onOpenResult={(tour) => setSelectedResultTour(tour)}
                 onCopy={handleCopy}
-                onOpenAiHelp={() => setAiHelpOpen(true)}
+              />
+            )}
+
+            {store.user && currentPage === 'leaderboard' && (
+              <LeaderboardView
+                entries={store.leaderboard}
+                currentUserUid={store.user.uid}
               />
             )}
 
@@ -353,12 +398,10 @@ export default function App() {
               <TasksView
                 user={store.user}
                 joins={store.joins}
-                onClaimAd={store.claimAdReward}
                 onSpinResult={store.applyWheelResult}
                 onClaimStreak={store.claimDailyStreak}
                 onClaimWeeklyTask={store.claimWeeklyTask}
                 onShareReferral={handleShareReferral}
-                onOpenAiHelp={() => setAiHelpOpen(true)}
               />
             )}
 
@@ -369,11 +412,11 @@ export default function App() {
                 wds={store.wds}
                 transfers={store.transfers}
                 joins={store.joins}
+                siteSettings={store.siteSettings}
                 onCopy={handleCopy}
                 onSubmitDeposit={store.submitDeposit}
                 onSubmitWithdraw={store.submitWithdraw}
                 onSendCoins={store.sendCoins}
-                onOpenAiHelp={() => setAiHelpOpen(true)}
               />
             )}
 
@@ -390,20 +433,19 @@ export default function App() {
                 }}
                 onOpenRoom={(joined) => setSelectedRoom(joined)}
                 onOpenResult={(tour) => setSelectedResultTour(tour)}
-                onOpenAiHelp={() => setAiHelpOpen(true)}
               />
             )}
           </>
         )}
       </main>
 
-      {/* Mobile Fixed Bottom Navigation (Player App Only - 4 Tabs, Zero Admin) */}
+      {/* Mobile Fixed Bottom Navigation (Player App Only - 6 Tabs, Zero Admin) */}
       {panelMode === 'player' && isFullySignedIn && (
         <nav
           aria-label="Mobile bottom navigation"
-          className="fixed bottom-0 left-0 right-0 z-30 border-t border-white/10 bg-[#0E1016]/95 backdrop-blur-md md:hidden"
+          className="fixed bottom-0 left-0 right-0 z-30 border-t border-white/[0.1] bg-[#06070A]/95 backdrop-blur-md md:hidden"
         >
-          <div className="grid h-14 grid-cols-4 items-center">
+          <div className="grid h-14 grid-cols-5 items-center">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = currentPage === item.id;
@@ -412,11 +454,11 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActivePage(item.id)}
-                  className={`flex h-full min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                  className={`flex h-full min-h-[44px] flex-col items-center justify-center gap-0.5 text-[10px] font-extrabold transition-colors ${
                     isActive ? 'text-[#FF7A1A]' : 'text-zinc-400'
                   }`}
                 >
-                  <Icon className="h-5 w-5" />
+                  <Icon className="h-4 w-4 stroke-[2.4]" />
                   <span className="whitespace-nowrap">{item.label}</span>
                 </button>
               );
@@ -437,16 +479,6 @@ export default function App() {
       <MatchResultModal
         tournament={liveSelectedResultTour}
         onClose={() => setSelectedResultTour(null)}
-      />
-
-      {/* AI Help & Screenshot Guide Modal */}
-      <AIAssistantModal
-        open={aiHelpOpen}
-        onClose={() => setAiHelpOpen(false)}
-        currentScreen={currentPage}
-        user={store.user}
-        joinsCount={store.joins.filter((j) => j.playerUid === store.user?.uid).length}
-        onCopy={handleCopy}
       />
     </div>
   );

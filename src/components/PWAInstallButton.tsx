@@ -1,5 +1,6 @@
 import React, {useState} from 'react';
-import {Download, Share2, Smartphone, X} from 'lucide-react';
+import {Download, Share2, X} from 'lucide-react';
+import {OMEGA_LOGO_URL} from '../data/initialData';
 import {usePWAInstall} from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -31,35 +32,39 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         onClick={() => void handleClick()}
         className={
           variant === 'full'
-            ? 'inline-flex min-h-[44px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#FF6B00]/60 bg-[#FF6B00]/15 px-4 py-2.5 text-xs font-bold text-[#FF8A3D] transition-colors hover:bg-[#FF6B00]/25'
-            : 'inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[#FF6B00]/50 bg-[#FF6B00]/15 px-3 py-1.5 text-xs font-bold text-[#FF8A3D] transition-colors hover:bg-[#FF6B00]/25 md:min-h-[40px]'
+            ? 'arena-edge-glow inline-flex min-h-[48px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#FF6B00]/60 bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-4 py-2.5 text-sm font-black uppercase tracking-wide text-white shadow-lg shadow-[#FF6B00]/25 transition-transform hover:brightness-110 active:scale-[0.99]'
+            : 'inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-emerald-400/60 bg-emerald-500/20 px-4 py-2 text-xs font-black uppercase tracking-wide text-emerald-300 transition-colors hover:border-emerald-300 hover:bg-emerald-500/30'
         }
       >
-        <Download className="h-3.5 w-3.5 shrink-0" />
-        <span>Install App</span>
+        <Download className="h-4 w-4 shrink-0" />
+        <span>
+          {variant === 'full' ? 'Download Zero E-Sports App' : 'Download App'}
+        </span>
       </button>
 
       {showGuide && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pwa-install-title"
         >
-          <div className="w-full max-w-sm rounded-t-3xl border border-white/10 bg-[#13151D] p-6 sm:rounded-2xl">
+          <div className="w-full max-w-sm rounded-t-3xl border border-[#FF6B00]/40 bg-[#0D0F15] p-6 sm:rounded-2xl">
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#FF6B00]/15 text-[#FF7A1A]">
-                  <Smartphone className="h-5 w-5" />
-                </div>
+              <div className="flex items-center gap-3">
+                <img
+                  src={OMEGA_LOGO_URL}
+                  alt="Zero E-Sports Official App Icon"
+                  className="h-14 w-14 rounded-xl border-2 border-[#FF6B00]/80 bg-[#0A0B0F] object-cover ring-1 ring-amber-400/40 shadow-lg shadow-[#FF6B00]/30"
+                />
                 <div>
                   <h3
                     id="pwa-install-title"
-                    className="font-display text-xl font-bold text-white"
+                    className="font-display text-xl font-extrabold text-white"
                   >
-                    Install Battle Arena PK
+                    Zero E-Sports Official
                   </h3>
-                  <p className="text-xs text-zinc-400">Home Screen App Setup</p>
+                  <p className="text-xs font-bold text-amber-300">Mobile Home Screen App</p>
                 </div>
               </div>
               <button
@@ -73,26 +78,29 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             </div>
 
             {isIOS ? (
-              <div className="mt-4 space-y-2.5 rounded-xl border border-white/10 bg-[#191C26] p-4 text-xs leading-relaxed text-zinc-300">
-                <p className="flex items-center gap-2 font-semibold text-white">
+              <div className="mt-4 space-y-2.5 rounded-xl border border-white/10 bg-[#191C26] p-4 text-xs font-semibold leading-relaxed text-zinc-200">
+                <p className="flex items-center gap-2 font-extrabold text-white">
                   <Share2 className="h-4 w-4 text-[#FF7A1A]" />
                   iPhone / iPad (Safari):
                 </p>
                 <p>1. Niche Safari toolbar mein Share button par tap karein.</p>
                 <p>2. Scroll karke &ldquo;Add to Home Screen&rdquo; select karein.</p>
-                <p>3. Top-right par &ldquo;Add&rdquo; dabaein.</p>
+                <p>3. Top-right par &ldquo;Add&rdquo; dabaein — Zero E-Sports Official app icon ban jayega.</p>
+                <p className="text-emerald-300">
+                  4. Har naya update automatically app mein aa jayega!
+                </p>
               </div>
             ) : (
-              <div className="mt-4 space-y-2.5 rounded-xl border border-white/10 bg-[#191C26] p-4 text-xs leading-relaxed text-zinc-300">
-                <p className="font-semibold text-white">Android / Chrome / Desktop:</p>
+              <div className="mt-4 space-y-2.5 rounded-xl border border-white/10 bg-[#191C26] p-4 text-xs font-semibold leading-relaxed text-zinc-200">
+                <p className="font-extrabold text-white">Android / Chrome:</p>
+                <p>1. Is link ko Google Chrome browser mein kholein.</p>
                 <p>
-                  1. Shared link ko Chrome browser mein seedha kholein (agar iframe mein
-                  khula ho).
-                </p>
-                <p>
-                  2. Browser ke top-right menu (⋮) par tap karein aur{' '}
+                  2. Top-right menu (⋮) par tap karein aur{' '}
                   <strong className="text-white">Install app</strong> ya{' '}
                   <strong className="text-white">Add to Home screen</strong> select karein.
+                </p>
+                <p className="text-emerald-300">
+                  3. App install hone ke baad har naya logo, feature aur update automatically change ho jayega!
                 </p>
               </div>
             )}
@@ -100,7 +108,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <button
               type="button"
               onClick={() => setShowGuide(false)}
-              className="mt-5 min-h-[44px] w-full whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-bold text-white"
+              className="mt-5 min-h-[44px] w-full whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-extrabold text-white"
             >
               Samajh Aa Gaya
             </button>

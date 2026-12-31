@@ -1,5 +1,6 @@
 import type {ArenaMode, Tournament, WeeklyTask, WheelSegment} from '../types';
 
+export const OMEGA_LOGO_URL = '/zero-sports-logo-v3.jpg';
 export const DEFAULT_AVATAR_URL = '/src/assets/images/premium_player_dp_1796559467855.jpg';
 export const PREMIUM_HERO_IMAGE_URL = '/src/assets/images/premium_arena_hero_1796559467859.jpg';
 
@@ -8,14 +9,51 @@ export const DAILY_SPIN_LIMIT = 1;
 
 export const MERCHANT_JAZZCASH_NUMBER = '03462172149';
 export const MERCHANT_ACCOUNT_LABEL = 'JazzCash / Easypaisa';
-export const WHATSAPP_SUPPORT_NUMBER = '03166866847';
-export const WHATSAPP_SUPPORT_DISPLAY = '0316-6866847';
-export const WHATSAPP_SUPPORT_LINK = 'https://wa.me/923166866847';
+export const WHATSAPP_SUPPORT_NUMBER = '03046667932';
+export const WHATSAPP_SUPPORT_DISPLAY = '0304-6667932';
+export const WHATSAPP_SUPPORT_LINK = 'https://wa.me/923046667932';
+
+export const DEFAULT_SITE_SETTINGS = {
+  jazzcashNumber: MERCHANT_JAZZCASH_NUMBER,
+  jazzcashLabel: MERCHANT_ACCOUNT_LABEL,
+  easypaisaNumber: '',
+  whatsappPrimary: WHATSAPP_SUPPORT_NUMBER,
+  whatsappPrimaryLabel: 'Owner Support',
+  whatsappSecondary: '',
+  whatsappSecondaryLabel: 'Admin 2 Support',
+};
+
+export function formatPhoneDisplay(raw?: string | null): string {
+  const safe = typeof raw === 'string' ? raw : '';
+  const digits = safe.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('03')) {
+    return `${digits.slice(0, 4)}-${digits.slice(4)}`;
+  }
+  return safe.trim();
+}
+
+export function buildWhatsAppUrl(raw?: string | null): string {
+  const safe = typeof raw === 'string' ? raw : '';
+  const digits = safe.replace(/\D/g, '');
+  if (!digits) return WHATSAPP_SUPPORT_LINK;
+  const intl =
+    digits.length === 11 && digits.startsWith('0')
+      ? `92${digits.slice(1)}`
+      : digits.startsWith('92')
+        ? digits
+        : digits;
+  return `https://wa.me/${intl}`;
+}
 
 export const DEFAULT_BR_PER_KILL = 15;
 export const DEFAULT_BR_POSITIONS = [
   350, 200, 120, 80, 60, 50, 40, 35, 35, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
+export const GROUP_MATCH_MAX_SLOTS = 12;
+
+export function isGroupMatchType(type?: string | null): boolean {
+  return type === 'League Room' || type === 'Scrim' || type === 'Daily Scrims';
+}
 
 export interface HeroSlide {
   id: string;
@@ -39,7 +77,7 @@ export const HERO_SLIDES: HeroSlide[] = [
     id: 'tournaments',
     image: '/src/assets/images/arena_slide_battle_1796450747153.jpg',
     title: 'How to Join a Tournament',
-    subtitle: 'Pick Battle Royale, Clash Squad, or Lone Wolf rooms and claim instant room credentials.',
+    subtitle: 'Pick Battle Royale, League Rooms, Scrims, Clash Squad, or Lone Wolf and claim instant room credentials.',
     actionLabel: 'Browse Matches',
     targetPage: 'home',
   },
@@ -47,7 +85,7 @@ export const HERO_SLIDES: HeroSlide[] = [
     id: 'rewards',
     image: '/src/assets/images/arena_slide_squad_1796450747472.jpg',
     title: 'How to Refer & Earn Coins',
-    subtitle: 'Invite squadmates with your Omega code and spin daily rewards to build your coin stack.',
+    subtitle: 'Invite squadmates with your Zero E-Sports Official code and spin daily rewards to build your coin stack.',
     actionLabel: 'Go to Tasks',
     targetPage: 'tasks',
   },
@@ -60,9 +98,10 @@ export const ARENA_MODES: {
 }[] = [
   {id: 'BR', title: 'Battle Royale', caption: 'Full Map Matches'},
   {id: 'BR Duo', title: 'BR Duo', caption: '1 Join · Apna + Partner UID'},
+  {id: 'League Room', title: 'League Room', caption: '12 Groups · 1 IGL = 1 Group'},
+  {id: 'Scrim', title: 'Scrim', caption: '12 Groups · Auto-Close at 12'},
   {id: 'CS', title: 'Clash Squad', caption: 'Squad Rooms Ready'},
   {id: 'Lone Wolf', title: 'Lone Wolf', caption: '1v1 / 2v2 Rooms'},
-  {id: 'Daily Scrims', title: 'Daily Scrims', caption: 'Custom Scrims'},
 ];
 
 export const INITIAL_TOURNAMENTS: Omit<Tournament, 'countdownSec'>[] = [
@@ -124,13 +163,43 @@ export const INITIAL_TOURNAMENTS: Omit<Tournament, 'countdownSec'>[] = [
     roomId: '63910055',
     roomPass: 'CS50',
   },
+  {
+    id: 'league-room-zero-1',
+    name: 'ZERO SPORTS LEAGUE ROOM · S1',
+    type: 'League Room',
+    entry: 150,
+    prize: 2500,
+    time: 'Tonight, 9:30 PM',
+    platform: 'Mobile Only',
+    slotsTotal: GROUP_MATCH_MAX_SLOTS,
+    slotsFilled: 0,
+    startAtMs: Date.now() + 18600 * 1000,
+    roomId: '92041188',
+    roomPass: 'LEAGUE1',
+    positionPrizes: [1000, 550, 350, 200, 120, 90, 70, 50, 40, 30, 0, 0],
+  },
+  {
+    id: 'daily-scrim-t1',
+    name: 'NIGHT SCRIM · T1 PRACTICE',
+    type: 'Scrim',
+    entry: 30,
+    prize: 600,
+    time: 'Tonight, 10:30 PM',
+    platform: 'Mobile Only',
+    slotsTotal: GROUP_MATCH_MAX_SLOTS,
+    slotsFilled: 0,
+    startAtMs: Date.now() + 22200 * 1000,
+    roomId: '54092811',
+    roomPass: 'SCRIM30',
+    positionPrizes: [250, 150, 90, 60, 50, 0, 0, 0, 0, 0, 0, 0],
+  },
 ];
 
 export const WEEKLY_TASKS: WeeklyTask[] = [
   {
     id: 'refer-3',
     title: 'Refer 3 friends',
-    description: 'Share your Omega code with squadmates',
+    description: 'Share your Zero E-Sports Official code with squadmates',
     xpReward: 15,
     coinReward: 10,
     target: 3,

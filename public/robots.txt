@@ -1,5 +1,3 @@
 User-agent: *
 Allow: /
 Disallow: /api/
-
-Sitemap: https://battle-arena-pk-omega.vercel.app/sitemap.xml

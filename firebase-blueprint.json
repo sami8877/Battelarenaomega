@@ -60,6 +60,31 @@
       },
       "required": ["passcode", "updatedAt"]
     },
+    "SiteContactSettings": {
+      "title": "SiteContactSettings",
+      "description": "Owner-controlled live payment (JazzCash / Easypaisa) and WhatsApp contact numbers displayed across the app",
+      "type": "object",
+      "properties": {
+        "jazzcashNumber": { "type": "string", "maxLength": 25 },
+        "jazzcashLabel": { "type": "string", "maxLength": 60 },
+        "easypaisaNumber": { "type": "string", "maxLength": 25 },
+        "whatsappPrimary": { "type": "string", "maxLength": 25 },
+        "whatsappPrimaryLabel": { "type": "string", "maxLength": 40 },
+        "whatsappSecondary": { "type": "string", "maxLength": 25 },
+        "whatsappSecondaryLabel": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "jazzcashNumber",
+        "jazzcashLabel",
+        "easypaisaNumber",
+        "whatsappPrimary",
+        "whatsappPrimaryLabel",
+        "whatsappSecondary",
+        "whatsappSecondaryLabel",
+        "updatedAt"
+      ]
+    },
     "PlayerProfile": {
       "title": "PlayerProfile",
       "description": "Private player account, wallet balance, and progression state",
@@ -195,7 +220,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["BR", "BR Duo", "CS", "Lone Wolf", "Solo", "Duo", "Daily Scrims"]
+          "enum": ["BR", "BR Duo", "CS", "Lone Wolf", "League Room", "Scrim", "Solo", "Duo", "Daily Scrims"]
         },
         "entry": {
           "type": "number"
@@ -303,6 +328,19 @@
           "type": "string",
           "maxLength": 60
         },
+        "teamName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "teamKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupNumber": {
+          "type": "number"
+        },
         "partnerName": {
           "type": "string",
           "maxLength": 60
@@ -324,7 +362,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["BR", "BR Duo", "CS", "Lone Wolf", "Solo", "Duo", "Daily Scrims"]
+          "enum": ["BR", "BR Duo", "CS", "Lone Wolf", "League Room", "Scrim", "Solo", "Duo", "Daily Scrims"]
         },
         "entry": {
           "type": "number"
@@ -379,6 +417,100 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TournamentParticipant": {
+      "title": "TournamentParticipant",
+      "description": "Public PII-free tournament participant record and atomic per-match unique team name lock",
+      "type": "object",
+      "properties": {
+        "teamKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tourId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ign": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "teamName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "groupNumber": {
+          "type": "number"
+        },
+        "playerInGameUid": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "partnerName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["teamKey", "tourId", "playerUid", "ign", "teamName", "createdAt"]
+    },
+    "TournamentGroupLock": {
+      "title": "TournamentGroupLock",
+      "description": "Atomic 1-IGL-per-group slot lock (group_1 to group_12) for Scrim and League Room matches",
+      "type": "object",
+      "properties": {
+        "groupNumber": {
+          "type": "number"
+        },
+        "tourId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "teamName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "ign": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupNumber", "tourId", "playerUid", "teamKey", "teamName", "ign", "createdAt"]
     },
     "DepositRequest": {
       "title": "DepositRequest",
@@ -562,6 +694,213 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "PII-free public ranking entry for arena leaderboard",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "pic": {
+          "type": "string",
+          "maxLength": 45000
+        },
+        "team": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "wins": {
+          "type": "number"
+        },
+        "xp": {
+          "type": "number"
+        },
+        "pkrWon": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "pic", "team", "wins", "xp", "pkrWon", "updatedAt"]
+    },
+    "CancelRequest": {
+      "title": "CancelRequest",
+      "description": "Player match cancel & token refund request reviewed by owner",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "joinId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tourId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tourName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "playerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "playerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "playerInGameUid": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "num": {
+          "type": "string",
+          "maxLength": 25
+        },
+        "entry": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Approved", "Rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "joinId",
+        "tourId",
+        "tourName",
+        "playerUid",
+        "playerName",
+        "playerInGameUid",
+        "num",
+        "entry",
+        "reason",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SquadPost": {
+      "title": "SquadPost",
+      "description": "Need Player role recruitment post shared by squads looking for specific esports roles",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "inGameUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "squadName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Sniper", "Supporter", "Primary", "Nader", "IGL"]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["League Room", "Scrim", "BR", "BR Duo", "CS", "Lone Wolf"]
+        },
+        "playersNeeded": {
+          "type": "number"
+        },
+        "whatsapp": {
+          "type": "string",
+          "maxLength": 25
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Open", "Filled"]
+        },
+        "interestedCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorUid",
+        "authorName",
+        "inGameUid",
+        "squadName",
+        "role",
+        "mode",
+        "playersNeeded",
+        "whatsapp",
+        "note",
+        "status",
+        "interestedCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -577,6 +916,10 @@
       "schema": { "$ref": "#/entities/SecondAdminSecret" },
       "description": "Owner-managed passcode for second admin panel verification"
     },
+    "/settings/siteContact": {
+      "schema": { "$ref": "#/entities/SiteContactSettings" },
+      "description": "Owner-controlled live JazzCash, Easypaisa, and dual WhatsApp support numbers"
+    },
     "/players/{playerId}": {
       "schema": { "$ref": "#/entities/PlayerProfile" },
       "description": "Private player profiles and wallet balances keyed by Firebase Auth UID"
@@ -584,6 +927,14 @@
     "/tournaments/{tourId}": {
       "schema": { "$ref": "#/entities/Tournament" },
       "description": "Active tournament lobbies visible to verified players"
+    },
+    "/tournaments/{tourId}/participants/{teamKey}": {
+      "schema": { "$ref": "#/entities/TournamentParticipant" },
+      "description": "Public per-match participant roster (IGN/IGL + Team Name + optional Group #1-12) and atomic unique team name lock"
+    },
+    "/tournaments/{tourId}/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/TournamentGroupLock" },
+      "description": "Atomic unique group slot locks (group_1..group_12) enforcing 1 IGL per group for Scrim and League Room matches"
     },
     "/joins/{joinId}": {
       "schema": { "$ref": "#/entities/JoinedTournament" },
@@ -600,6 +951,18 @@
     "/transfers/{transferId}": {
       "schema": { "$ref": "#/entities/CoinTransfer" },
       "description": "Coin transfer records"
+    },
+    "/leaderboard/{playerId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "PII-free public leaderboard rankings"
+    },
+    "/cancelRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/CancelRequest" },
+      "description": "Player match cancel & token refund requests for owner approval"
+    },
+    "/needPlayers/{postId}": {
+      "schema": { "$ref": "#/entities/SquadPost" },
+      "description": "Live Need Player role recruitment posts (Sniper, Supporter, Primary, Nader, IGL)"
     }
   }
 }

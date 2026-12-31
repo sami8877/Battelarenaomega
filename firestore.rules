@@ -55,7 +55,15 @@ service cloud.firestore {
     }
 
     function isValidTournamentType(val) {
-      return val is string && val in ['BR', 'BR Duo', 'CS', 'Lone Wolf', 'Solo', 'Duo', 'Daily Scrims'];
+      return val is string && val in ['BR', 'BR Duo', 'CS', 'Lone Wolf', 'League Room', 'Scrim', 'Solo', 'Duo', 'Daily Scrims'];
+    }
+
+    function isGroupMatchType(val) {
+      return val is string && val in ['League Room', 'Scrim', 'Daily Scrims'];
+    }
+
+    function isValidGroupNumber(val) {
+      return val is int && val >= 1 && val <= 12;
     }
 
     function isValidTournamentStatus(val) {
@@ -72,9 +80,11 @@ service cloud.firestore {
     }
 
     function matchesConfiguredSecondAdminPasscode(passcode) {
-      return (!exists(/databases/$(database)/documents/settings/secondAdminSecret) && passcode == '82600') ||
+      return (!exists(/databases/$(database)/documents/settings/secondAdminSecret) && passcode == '123456') ||
         (exists(/databases/$(database)/documents/settings/secondAdminSecret) &&
-          passcode == get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode);
+          ((get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode == '82600' && passcode == '123456') ||
+           (get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode != '82600' &&
+            passcode == get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode)));
     }
 
     function getBonusCoins(d) {
@@ -129,13 +139,35 @@ service cloud.firestore {
       );
     }
 
+    function isStreakClaimValid(inc, ex) {
+      return (inc.streakDays == ex.streakDays && inc.lastStreakDate == ex.lastStreakDate) || (
+        inc.streakDays == ex.streakDays + 1 &&
+        inc.lastStreakDate is string &&
+        inc.lastStreakDate.size() == 10 &&
+        inc.lastStreakDate != ex.lastStreakDate
+      );
+    }
+
     function isTaskClaimValid(inc, ex) {
-      return (
+      return inc.claimedTasks.hasAll(ex.claimedTasks) && (
         (!('win-streak-3' in inc.claimedTasks) || ('win-streak-3' in ex.claimedTasks) || ex.wins >= 3) &&
         (!('top-1' in inc.claimedTasks) || ('top-1' in ex.claimedTasks) || ex.wins >= 1) &&
         (!('refer-3' in inc.claimedTasks) || ('refer-3' in ex.claimedTasks) || getReferralsCount(ex) >= 3) &&
         (!('join-50' in inc.claimedTasks) || ('join-50' in ex.claimedTasks) || getJoinsCount(ex) >= 50)
       );
+    }
+
+    function hasValidRewardTrigger(inc, ex) {
+      return inc.adClaimsCount == ex.adClaimsCount + 1 ||
+        getLastSpinDate(inc) != getLastSpinDate(ex) ||
+        getSpinsToday(inc) != getSpinsToday(ex) ||
+        inc.streakDays == ex.streakDays + 1 ||
+        inc.claimedTasks.size() > ex.claimedTasks.size();
+    }
+
+    function getMaxBonusDelta(inc, ex) {
+      return (inc.claimedTasks.size() > ex.claimedTasks.size()) ? 50 :
+        ((getLastSpinDate(inc) != getLastSpinDate(ex) || getSpinsToday(inc) != getSpinsToday(ex)) ? 10 : 1);
     }
 
     function isValidPlayer(data) {
@@ -197,13 +229,15 @@ service cloud.firestore {
           (keys.hasOnly(['bonusCoins', 'xp', 'streakDays', 'lastStreakDate', 'claimedTasks', 'adClaimsCount', 'adClaimsDate', 'adClaimsToday', 'lastSpinDate', 'spinsToday', 'updatedAt']) &&
             incoming().coins == existing().coins &&
             incoming().pkr == existing().pkr &&
+            hasValidRewardTrigger(incoming(), existing()) &&
             isTaskClaimValid(incoming(), existing()) &&
             isAdLimitValid(incoming(), existing()) &&
             isSpinLimitValid(incoming(), existing()) &&
+            isStreakClaimValid(incoming(), existing()) &&
             getBonusCoins(incoming()) >= getBonusCoins(existing()) &&
-            getBonusCoins(incoming()) <= getBonusCoins(existing()) + 50 &&
+            getBonusCoins(incoming()) <= getBonusCoins(existing()) + getMaxBonusDelta(incoming(), existing()) &&
             incoming().xp >= existing().xp &&
-            incoming().xp <= existing().xp + 50) ||
+            incoming().xp <= existing().xp + 30) ||
           // Tournament entry deduction (may spend bonusCoins and/or coins)
           (keys.hasOnly(['coins', 'bonusCoins', 'xp', 'joinsCount', 'updatedAt']) &&
             incoming().pkr == existing().pkr &&
@@ -276,6 +310,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'playerUid', 'num', 'playerName', 'playerInGameUid',
+        'teamName', 'teamKey', 'groupNumber',
         'partnerName', 'partnerInGameUid',
         'tourId', 'tour',
         'type', 'entry', 'prize', 'time', 'roomId', 'roomPass',
@@ -286,6 +321,9 @@ service cloud.firestore {
       data.num is string && data.num.size() <= 25 &&
       data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 60 &&
       (!('playerInGameUid' in data) || (data.playerInGameUid is string && data.playerInGameUid.size() <= 60)) &&
+      (!('teamName' in data) || (data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 60)) &&
+      (!('teamKey' in data) || (isValidId(data.teamKey) && data.teamKey.size() <= 64)) &&
+      (!('groupNumber' in data) || isValidGroupNumber(data.groupNumber)) &&
       (!('partnerName' in data) || (data.partnerName is string && data.partnerName.size() <= 60)) &&
       (!('partnerInGameUid' in data) || (data.partnerInGameUid is string && data.partnerInGameUid.size() <= 60)) &&
       isValidId(data.tourId) &&
@@ -301,6 +339,38 @@ service cloud.firestore {
       (!('payoutTokens' in data) || (data.payoutTokens is number && data.payoutTokens >= 0 && data.payoutTokens <= 1000000)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidParticipant(data, tourId, teamKey) {
+      return data.keys().hasAll(['teamKey', 'tourId', 'playerUid', 'ign', 'teamName', 'createdAt']) &&
+        data.keys().hasOnly(['teamKey', 'tourId', 'playerUid', 'ign', 'teamName', 'groupNumber', 'playerInGameUid', 'partnerName', 'createdAt']) &&
+        data.teamKey == teamKey &&
+        data.tourId == tourId &&
+        isValidId(data.teamKey) &&
+        data.teamKey.size() <= 64 &&
+        isValidId(data.tourId) &&
+        isValidId(data.playerUid) &&
+        data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 60 &&
+        data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 60 &&
+        (!('groupNumber' in data) || isValidGroupNumber(data.groupNumber)) &&
+        (!('playerInGameUid' in data) || (data.playerInGameUid is string && data.playerInGameUid.size() <= 60)) &&
+        (!('partnerName' in data) || (data.partnerName is string && data.partnerName.size() <= 60)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGroupLock(data, tourId, groupId) {
+      return data.keys().hasAll(['groupNumber', 'tourId', 'playerUid', 'teamKey', 'teamName', 'ign', 'createdAt']) &&
+        data.keys().hasOnly(['groupNumber', 'tourId', 'playerUid', 'teamKey', 'teamName', 'ign', 'createdAt']) &&
+        isValidGroupNumber(data.groupNumber) &&
+        groupId == 'group_' + string(data.groupNumber) &&
+        data.tourId == tourId &&
+        isValidId(data.tourId) &&
+        isValidId(data.playerUid) &&
+        isValidId(data.teamKey) &&
+        data.teamKey.size() <= 64 &&
+        data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 60 &&
+        data.ign is string && data.ign.size() >= 1 && data.ign.size() <= 60 &&
+        data.createdAt is timestamp;
     }
 
     function isValidDeposit(data) {
@@ -365,6 +435,78 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll(['uid', 'name', 'pic', 'team', 'wins', 'xp', 'pkrWon', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'pic', 'team', 'wins', 'xp', 'pkrWon', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.pic is string && data.pic.size() <= 45000 &&
+        data.team is string && data.team.size() <= 60 &&
+        data.wins is number && data.wins >= 0 && data.wins <= 100000 &&
+        data.xp is number && data.xp >= 0 && data.xp <= 10000000 &&
+        data.pkrWon is number && data.pkrWon >= 0 && data.pkrWon <= 10000000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCancelRequest(data) {
+      return data.keys().hasAll([
+        'id', 'joinId', 'tourId', 'tourName', 'playerUid', 'playerName',
+        'playerInGameUid', 'num', 'entry', 'reason', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'joinId', 'tourId', 'tourName', 'playerUid', 'playerName',
+        'playerInGameUid', 'num', 'entry', 'reason', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.joinId) &&
+      isValidId(data.tourId) &&
+      data.tourName is string && data.tourName.size() >= 1 && data.tourName.size() <= 100 &&
+      isValidId(data.playerUid) &&
+      data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 60 &&
+      data.playerInGameUid is string && data.playerInGameUid.size() <= 60 &&
+      data.num is string && data.num.size() <= 25 &&
+      data.entry is number && data.entry >= 0 && data.entry <= 100000 &&
+      data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 300 &&
+      data.status is string && data.status in ['Pending', 'Approved', 'Rejected'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSquadRole(val) {
+      return val is string && val in ['Sniper', 'Supporter', 'Primary', 'Nader', 'IGL'];
+    }
+
+    function isValidSquadMode(val) {
+      return val is string && val in ['League Room', 'Scrim', 'BR', 'BR Duo', 'CS', 'Lone Wolf'];
+    }
+
+    function isValidSquadPost(data) {
+      return data.keys().hasAll([
+        'id', 'authorUid', 'authorName', 'inGameUid', 'squadName',
+        'role', 'mode', 'playersNeeded', 'whatsapp', 'note',
+        'status', 'interestedCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'authorUid', 'authorName', 'inGameUid', 'squadName',
+        'role', 'mode', 'playersNeeded', 'whatsapp', 'note',
+        'status', 'interestedCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.authorUid) &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+      data.inGameUid is string && data.inGameUid.size() >= 1 && data.inGameUid.size() <= 60 &&
+      data.squadName is string && data.squadName.size() <= 60 &&
+      isValidSquadRole(data.role) &&
+      isValidSquadMode(data.mode) &&
+      data.playersNeeded is number && data.playersNeeded >= 1 && data.playersNeeded <= 4 &&
+      data.whatsapp is string && data.whatsapp.size() <= 25 &&
+      data.note is string && data.note.size() <= 200 &&
+      data.status is string && data.status in ['Open', 'Filled'] &&
+      data.interestedCount is number && data.interestedCount >= 0 && data.interestedCount <= 500 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // Connection test path (read-only ping)
     match /test/connection {
       allow get: if isSignedIn();
@@ -389,6 +531,32 @@ service cloud.firestore {
         incoming().passcode is string &&
         incoming().passcode.size() >= 4 &&
         incoming().passcode.size() <= 20 &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Owner-controlled public payment & WhatsApp contact numbers (non-PII business info)
+    match /settings/siteContact {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isOwnerAdmin() &&
+        incoming().keys().hasAll([
+          'jazzcashNumber', 'jazzcashLabel', 'easypaisaNumber',
+          'whatsappPrimary', 'whatsappPrimaryLabel',
+          'whatsappSecondary', 'whatsappSecondaryLabel', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'jazzcashNumber', 'jazzcashLabel', 'easypaisaNumber',
+          'whatsappPrimary', 'whatsappPrimaryLabel',
+          'whatsappSecondary', 'whatsappSecondaryLabel', 'updatedAt'
+        ]) &&
+        incoming().jazzcashNumber is string && incoming().jazzcashNumber.size() <= 25 &&
+        incoming().jazzcashLabel is string && incoming().jazzcashLabel.size() >= 1 && incoming().jazzcashLabel.size() <= 60 &&
+        incoming().easypaisaNumber is string && incoming().easypaisaNumber.size() <= 25 &&
+        incoming().whatsappPrimary is string && incoming().whatsappPrimary.size() <= 25 &&
+        incoming().whatsappPrimaryLabel is string && incoming().whatsappPrimaryLabel.size() <= 40 &&
+        incoming().whatsappSecondary is string && incoming().whatsappSecondary.size() <= 25 &&
+        incoming().whatsappSecondaryLabel is string && incoming().whatsappSecondaryLabel.size() <= 40 &&
         incoming().updatedAt == request.time;
       allow delete: if false;
     }
@@ -470,7 +638,7 @@ service cloud.firestore {
         isValidId(tourId) &&
         isValidTournament(incoming()) &&
         incoming().id == tourId &&
-        (isOwnerAdmin() || incoming().prize <= 10000) &&
+        (isOwnerAdmin() || (incoming().prize <= 10000 && incoming().entry <= 10000)) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() &&
@@ -483,10 +651,56 @@ service cloud.firestore {
           (isAdmin() && (incoming().prize <= 10000 || incoming().prize == existing().prize)) ||
           ((!('status' in existing()) || existing().status == 'open') &&
             existing().slotsFilled < existing().slotsTotal &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['slotsFilled', 'updatedAt']) &&
-            incoming().slotsFilled == existing().slotsFilled + 1)
+            (!isGroupMatchType(existing().type) || existing().slotsFilled < 12) &&
+            incoming().slotsFilled == existing().slotsFilled + 1 && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['slotsFilled', 'updatedAt']) ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['slotsFilled', 'status', 'updatedAt']) &&
+                incoming().status == 'closed' &&
+                (incoming().slotsFilled >= existing().slotsTotal ||
+                  (isGroupMatchType(existing().type) && incoming().slotsFilled >= 12)))
+            ))
         );
       allow delete: if isAdmin() && isValidId(tourId);
+
+      // Public PII-free match roster & atomic unique Team Name lock per tournament
+      match /participants/{teamKey} {
+        allow get: if isVerifiedUser() && isValidId(tourId) && isValidId(teamKey);
+        allow list: if isVerifiedUser() && isValidId(tourId);
+        allow create: if isVerifiedUser() &&
+          isValidId(tourId) &&
+          isValidId(teamKey) &&
+          !exists(/databases/$(database)/documents/tournaments/$(tourId)/participants/$(teamKey)) &&
+          exists(/databases/$(database)/documents/tournaments/$(tourId)) &&
+          (!('status' in get(/databases/$(database)/documents/tournaments/$(tourId)).data) ||
+            get(/databases/$(database)/documents/tournaments/$(tourId)).data.status == 'open') &&
+          (!isGroupMatchType(get(/databases/$(database)/documents/tournaments/$(tourId)).data.type) ||
+            get(/databases/$(database)/documents/tournaments/$(tourId)).data.slotsFilled < 12) &&
+          isValidParticipant(incoming(), tourId, teamKey) &&
+          incoming().playerUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(tourId) && isValidId(teamKey);
+      }
+
+      // Atomic 1-IGL-per-group slot lock (group_1 .. group_12) for Scrim and League Room
+      match /groups/{groupId} {
+        allow get: if isVerifiedUser() && isValidId(tourId) && isValidId(groupId);
+        allow list: if isVerifiedUser() && isValidId(tourId);
+        allow create: if isVerifiedUser() &&
+          isValidId(tourId) &&
+          isValidId(groupId) &&
+          !exists(/databases/$(database)/documents/tournaments/$(tourId)/groups/$(groupId)) &&
+          exists(/databases/$(database)/documents/tournaments/$(tourId)) &&
+          isGroupMatchType(get(/databases/$(database)/documents/tournaments/$(tourId)).data.type) &&
+          (!('status' in get(/databases/$(database)/documents/tournaments/$(tourId)).data) ||
+            get(/databases/$(database)/documents/tournaments/$(tourId)).data.status == 'open') &&
+          get(/databases/$(database)/documents/tournaments/$(tourId)).data.slotsFilled < 12 &&
+          isValidGroupLock(incoming(), tourId, groupId) &&
+          incoming().playerUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(tourId) && isValidId(groupId);
+      }
     }
 
     // Tournament joins (atomic coin + bonusCoin deduction enforced)
@@ -508,6 +722,17 @@ service cloud.firestore {
           get(/databases/$(database)/documents/tournaments/$(incoming().tourId)).data.slotsTotal &&
         get(/databases/$(database)/documents/tournaments/$(incoming().tourId)).data.entry == incoming().entry &&
         ('playerInGameUid' in incoming() && incoming().playerInGameUid is string && incoming().playerInGameUid.size() >= 1) &&
+        ('teamName' in incoming() && incoming().teamName is string && incoming().teamName.size() >= 1 && incoming().teamName.size() <= 60) &&
+        ('teamKey' in incoming() && isValidId(incoming().teamKey)) &&
+        existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tourId)/participants/$(incoming().teamKey)) &&
+        getAfter(/databases/$(database)/documents/tournaments/$(incoming().tourId)/participants/$(incoming().teamKey)).data.playerUid == request.auth.uid &&
+        (!isGroupMatchType(get(/databases/$(database)/documents/tournaments/$(incoming().tourId)).data.type) || (
+          get(/databases/$(database)/documents/tournaments/$(incoming().tourId)).data.slotsFilled < 12 &&
+          ('groupNumber' in incoming() && isValidGroupNumber(incoming().groupNumber)) &&
+          existsAfter(/databases/$(database)/documents/tournaments/$(incoming().tourId)/groups/$('group_' + string(incoming().groupNumber))) &&
+          getAfter(/databases/$(database)/documents/tournaments/$(incoming().tourId)/groups/$('group_' + string(incoming().groupNumber))).data.playerUid == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/tournaments/$(incoming().tourId)/groups/$('group_' + string(incoming().groupNumber))).data.teamKey == incoming().teamKey
+        )) &&
         (incoming().type != 'BR Duo' || (
           'partnerName' in incoming() && incoming().partnerName.size() >= 1 &&
           'partnerInGameUid' in incoming() && incoming().partnerInGameUid.size() >= 1
@@ -523,13 +748,10 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           (existing().settled == false &&
-            (isOwnerAdmin() || (
-              existing().playerUid != request.auth.uid &&
-              (!('payoutAmount' in incoming()) ||
-                incoming().payoutAmount <= get(/databases/$(database)/documents/tournaments/$(existing().tourId)).data.prize) &&
-              (!('payoutTokens' in incoming()) ||
-                incoming().payoutTokens <= get(/databases/$(database)/documents/tournaments/$(existing().tourId)).data.prize)
-            )) &&
+            (isOwnerAdmin() || existing().playerUid != request.auth.uid) &&
+            ((!('payoutAmount' in incoming()) ? 0 : incoming().payoutAmount) +
+              (!('payoutTokens' in incoming()) ? 0 : incoming().payoutTokens)) <=
+              get(/databases/$(database)/documents/tournaments/$(existing().tourId)).data.prize &&
             incoming().diff(existing()).affectedKeys().hasOnly(['settled', 'payoutAmount', 'payoutTokens', 'updatedAt'])) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['roomId', 'roomPass', 'updatedAt'])
         );
@@ -611,6 +833,63 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if false;
+    }
+
+    // PII-free public Leaderboard rankings (winners-only; Owner can delete test entries)
+    match /leaderboard/{playerId} {
+      allow get: if isVerifiedUser() && isValidId(playerId);
+      allow list: if isVerifiedUser();
+      allow create, update: if isVerifiedUser() &&
+        isValidId(playerId) &&
+        isValidLeaderboardEntry(incoming()) &&
+        incoming().uid == playerId &&
+        incoming().wins >= 1 &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwner(playerId) &&
+            exists(/databases/$(database)/documents/players/$(playerId)) &&
+            get(/databases/$(database)/documents/players/$(playerId)).data.wins >= 1 &&
+            incoming().wins <= get(/databases/$(database)/documents/players/$(playerId)).data.wins &&
+            incoming().xp <= get(/databases/$(database)/documents/players/$(playerId)).data.xp &&
+            incoming().pkrWon <= get(/databases/$(database)/documents/players/$(playerId)).data.pkr)
+        );
+      allow delete: if isOwnerAdmin() && isValidId(playerId);
+    }
+
+    // Cancel Match Requests removed — deny all access
+    match /cancelRequests/{reqId} {
+      allow read, write: if false;
+    }
+
+    // Public Need Player role recruitment posts (Sniper, Supporter, Primary, Nader, IGL)
+    match /needPlayers/{postId} {
+      allow get: if isVerifiedUser() && isValidId(postId);
+      allow list: if isVerifiedUser();
+      allow create: if isVerifiedUser() &&
+        isValidId(postId) &&
+        isValidSquadPost(incoming()) &&
+        incoming().id == postId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().status == 'Open' &&
+        incoming().interestedCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(postId) &&
+        isValidSquadPost(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          ((existing().authorUid == request.auth.uid || isAdmin()) &&
+            incoming().interestedCount == existing().interestedCount) ||
+          (existing().status == 'Open' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['interestedCount', 'updatedAt']) &&
+            incoming().interestedCount == existing().interestedCount + 1)
+        );
+      allow delete: if isVerifiedUser() &&
+        isValidId(postId) &&
+        (existing().authorUid == request.auth.uid || isAdmin());
     }
   }
 }

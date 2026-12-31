@@ -1,116 +1,158 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
-  Bot,
-  Calendar,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Copy,
   Crosshair,
-  Crown,
   Flame,
   Lock,
   MessageCircle,
   Radio,
-  Swords,
-  Target,
+  Shield,
   Trophy,
   Users,
   X,
 } from 'lucide-react';
+import {collection, limit, onSnapshot, query} from 'firebase/firestore';
 import {
   ARENA_MODES,
   DEFAULT_BR_PER_KILL,
   DEFAULT_BR_POSITIONS,
-  HERO_SLIDES,
-  WHATSAPP_SUPPORT_DISPLAY,
-  WHATSAPP_SUPPORT_LINK,
-  WHATSAPP_SUPPORT_NUMBER,
+  DEFAULT_SITE_SETTINGS,
+  GROUP_MATCH_MAX_SLOTS,
+  buildWhatsAppUrl,
+  formatPhoneDisplay,
+  isGroupMatchType,
 } from '../data/initialData';
-import type {AppPage, ArenaMode, JoinedTournament, Tournament} from '../types';
+import {db} from '../firebase';
+import type {
+  AppPage,
+  ArenaMode,
+  JoinedTournament,
+  LeaderboardEntry,
+  SiteSettings,
+  SquadPost,
+  Tournament,
+} from '../types';
+import {MatchParticipantsList} from './MatchParticipantsList';
 import {PWAInstallButton} from './PWAInstallButton';
 
 interface HomeViewProps {
   tours: Tournament[];
   joins: JoinedTournament[];
+  leaderboard?: LeaderboardEntry[];
+  needPlayers?: SquadPost[];
   userUid: string;
+  siteSettings?: SiteSettings;
   defaultPlayerName: string;
   defaultPlayerUid: string;
-  onNavigate: (page: AppPage) => void;
+  defaultTeamName?: string;
+  onNavigate?: (page: AppPage) => void;
   onJoinTournament: (
     tourId: string,
     details?: {
       playerName?: string;
       playerInGameUid?: string;
+      teamName?: string;
+      groupNumber?: number;
       partnerName?: string;
       partnerInGameUid?: string;
     },
   ) => Promise<JoinedTournament | null>;
   onOpenRoom: (joined: JoinedTournament) => void;
-  onOpenResult: (tournament: Tournament) => void;
+  onOpenResult?: (tournament: Tournament) => void;
   onCopy: (value: string, label: string) => Promise<void> | void;
-  onOpenAiHelp: () => void;
 }
 
 function formatCountdown(totalSec: number): string {
   const hrs = Math.floor(totalSec / 3600);
   const mins = Math.floor((totalSec % 3600) / 60);
   const secs = totalSec % 60;
-  return [hrs, mins, secs].map((v) => String(v).padStart(2, '0')).join(' : ');
-}
-
-function getModeIcon(mode: Exclude<ArenaMode, 'All'>) {
-  switch (mode) {
-    case 'BR':
-      return Swords;
-    case 'BR Duo':
-    case 'CS':
-    case 'Duo':
-      return Users;
-    case 'Lone Wolf':
-    case 'Solo':
-      return Flame;
-    case 'Daily Scrims':
-      return Calendar;
-  }
+  return [hrs, mins, secs].map((v) => String(v).padStart(2, '0')).join(':');
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
   tours,
   joins,
   userUid,
+  siteSettings = DEFAULT_SITE_SETTINGS,
   defaultPlayerName,
   defaultPlayerUid,
-  onNavigate,
+  defaultTeamName = '',
   onJoinTournament,
   onOpenRoom,
-  onOpenResult,
   onCopy,
-  onOpenAiHelp,
 }) => {
-  const [slideIdx, setSlideIdx] = useState(0);
   const [selectedMode, setSelectedMode] = useState<ArenaMode>('All');
+  const [onlyJoinedFilter, setOnlyJoinedFilter] = useState(false);
+  const [onlyOpenFilter, setOnlyOpenFilter] = useState(false);
   const [joiningId, setJoiningId] = useState<string | null>(null);
-  const [joinTargetTour, setJoinTargetTour] = useState<Tournament | null>(null);
+  const [expandedJoinTourId, setExpandedJoinTourId] = useState<string | null>(null);
+  const [inlineCardTab, setInlineCardTab] = useState<Record<string, 'teams' | 'results' | null>>({});
   const [playerNameInput, setPlayerNameInput] = useState(defaultPlayerName);
-  const [playerUidInput, setPlayerUidInput] = useState('');
+  const [playerUidInput, setPlayerUidInput] = useState(defaultPlayerUid);
+  const [teamNameInput, setTeamNameInput] = useState(defaultTeamName);
   const [partnerNameInput, setPartnerNameInput] = useState('');
   const [partnerUidInput, setPartnerUidInput] = useState('');
+  const [selectedGroupInput, setSelectedGroupInput] = useState<number | null>(null);
+  const [takenGroupsMap, setTakenGroupsMap] = useState<Record<number, string>>({});
+  const [loadingGroups, setLoadingGroups] = useState(false);
+
+  const expandedTour = useMemo(
+    () => tours.find((t) => t.id === expandedJoinTourId) || null,
+    [expandedJoinTourId, tours],
+  );
+  const expandedIsGroupMatch = isGroupMatchType(expandedTour?.type);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setSlideIdx((prev) => (prev + 1) % HERO_SLIDES.length);
-    }, 4500);
-    return () => window.clearInterval(timer);
-  }, []);
+    if (!expandedJoinTourId || !expandedIsGroupMatch) {
+      setTakenGroupsMap({});
+      setSelectedGroupInput(null);
+      setLoadingGroups(false);
+      return;
+    }
+    setLoadingGroups(true);
+    const q = query(
+      collection(db, 'tournaments', expandedJoinTourId, 'participants'),
+      limit(50),
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const nextMap: Record<number, string> = {};
+        snap.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          const g = Number(d.groupNumber ?? 0);
+          if (Number.isInteger(g) && g >= 1 && g <= GROUP_MATCH_MAX_SLOTS) {
+            nextMap[g] = String(d.teamName || d.ign || 'Taken');
+          }
+        });
+        setTakenGroupsMap(nextMap);
+        setSelectedGroupInput((prev) => {
+          if (prev && prev >= 1 && prev <= GROUP_MATCH_MAX_SLOTS && !nextMap[prev]) {
+            return prev;
+          }
+          for (let i = 1; i <= GROUP_MATCH_MAX_SLOTS; i += 1) {
+            if (!nextMap[i]) return i;
+          }
+          return null;
+        });
+        setLoadingGroups(false);
+      },
+      () => {
+        setLoadingGroups(false);
+      },
+    );
+    return unsubscribe;
+  }, [expandedIsGroupMatch, expandedJoinTourId]);
 
-  const currentSlide = HERO_SLIDES[slideIdx];
-
-  const filteredTours = useMemo(() => {
-    if (selectedMode === 'All') return tours;
-    return tours.filter((t) => t.type === selectedMode);
-  }, [selectedMode, tours]);
+  useEffect(() => {
+    if (expandedJoinTourId === null) {
+      setPlayerNameInput(defaultPlayerName);
+      setPlayerUidInput(defaultPlayerUid);
+      setTeamNameInput(defaultTeamName);
+    }
+  }, [defaultPlayerName, defaultPlayerUid, defaultTeamName, expandedJoinTourId]);
 
   const joinedMap = useMemo(() => {
     const map = new Map<string, JoinedTournament>();
@@ -120,27 +162,127 @@ export const HomeView: React.FC<HomeViewProps> = ({
     return map;
   }, [joins, userUid]);
 
-  const openJoinPrompt = (tour: Tournament) => {
+  const modeCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    tours.forEach((t) => {
+      const status = t.status || 'open';
+      if (status !== 'ended') {
+        counts.set(t.type, (counts.get(t.type) ?? 0) + 1);
+        if (t.type === 'Daily Scrims') {
+          counts.set('Scrim', (counts.get('Scrim') ?? 0) + 1);
+        }
+      }
+    });
+    return counts;
+  }, [tours]);
+
+  const myJoinedCount = useMemo(
+    () => tours.filter((t) => joinedMap.has(t.id)).length,
+    [joinedMap, tours],
+  );
+
+  const openMatchesCount = useMemo(
+    () =>
+      tours.filter((t) => {
+        const st = t.status || 'open';
+        return st === 'open' && t.slotsFilled < t.slotsTotal;
+      }).length,
+    [tours],
+  );
+
+  const arenaSummary = useMemo(() => {
+    let activeMatches = 0;
+    let openSeats = 0;
+    let prizePool = 0;
+    tours.forEach((t) => {
+      const st = t.status || 'open';
+      if (st !== 'ended') {
+        activeMatches += 1;
+        prizePool += Number(t.prize) || 0;
+        if (st === 'open') {
+          openSeats += Math.max(0, t.slotsTotal - t.slotsFilled);
+        }
+      }
+    });
+    return {activeMatches, openSeats, prizePool};
+  }, [tours]);
+
+  const filteredTours = useMemo(() => {
+    const priorityOf = (t: Tournament): number => {
+      const st = t.status || 'open';
+      const isJoined = joinedMap.has(t.id);
+      const hasSeats = t.slotsFilled < t.slotsTotal;
+      if (st === 'live') return isJoined ? 0 : 1;
+      if (isJoined && st !== 'ended') return 2;
+      if (st === 'open' && hasSeats) return 3;
+      if (st === 'open' && !hasSeats) return 4;
+      if (st === 'closed') return 5;
+      return 6;
+    };
+
+    return tours
+      .filter((t) => {
+        if (selectedMode !== 'All') {
+          if (selectedMode === 'Scrim') {
+            if (t.type !== 'Scrim' && t.type !== 'Daily Scrims') return false;
+          } else if (t.type !== selectedMode) {
+            return false;
+          }
+        }
+        if (onlyJoinedFilter && !joinedMap.has(t.id)) return false;
+        if (onlyOpenFilter) {
+          const st = t.status || 'open';
+          if (st !== 'open' || t.slotsFilled >= t.slotsTotal) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const diff = priorityOf(a) - priorityOf(b);
+        if (diff !== 0) return diff;
+        const aTime = a.startAtMs || Number.MAX_SAFE_INTEGER;
+        const bTime = b.startAtMs || Number.MAX_SAFE_INTEGER;
+        if (aTime !== bTime) return aTime - bTime;
+        return a.countdownSec - b.countdownSec;
+      });
+  }, [joinedMap, onlyJoinedFilter, onlyOpenFilter, selectedMode, tours]);
+
+  const toggleInlineJoin = (tour: Tournament) => {
+    if (expandedJoinTourId === tour.id) {
+      setExpandedJoinTourId(null);
+      return;
+    }
     setPlayerNameInput(defaultPlayerName);
-    setPlayerUidInput('');
+    setPlayerUidInput(defaultPlayerUid);
+    setTeamNameInput(defaultTeamName);
     setPartnerNameInput('');
     setPartnerUidInput('');
-    setJoinTargetTour(tour);
+    setExpandedJoinTourId(tour.id);
   };
 
-  const handleConfirmJoin = async (e: React.FormEvent) => {
+  const toggleCardTab = (tourId: string, tab: 'teams' | 'results') => {
+    setInlineCardTab((prev) => ({
+      ...prev,
+      [tourId]: prev[tourId] === tab ? null : tab,
+    }));
+  };
+
+  const handleConfirmJoin = async (e: React.FormEvent, tour: Tournament) => {
     e.preventDefault();
-    if (!joinTargetTour || joiningId) return;
-    setJoiningId(joinTargetTour.id);
+    if (joiningId) return;
+    const isGroupMatch = isGroupMatchType(tour.type);
+    setJoiningId(tour.id);
     try {
-      const record = await onJoinTournament(joinTargetTour.id, {
+      const record = await onJoinTournament(tour.id, {
         playerName: playerNameInput,
         playerInGameUid: playerUidInput,
+        teamName: teamNameInput,
+        ...(isGroupMatch && selectedGroupInput ? {groupNumber: selectedGroupInput} : {}),
         partnerName: partnerNameInput,
         partnerInGameUid: partnerUidInput,
       });
       if (record) {
-        setJoinTargetTour(null);
+        setExpandedJoinTourId(null);
+        setInlineCardTab((prev) => ({...prev, [tour.id]: 'teams'}));
         onOpenRoom(record);
       }
     } finally {
@@ -149,693 +291,845 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   return (
-    <div className="space-y-7">
-      {/* Bold Official WhatsApp Contact Banner */}
+    <div className="space-y-5 arena-enter">
+      {/* Compact Header: Matches Only + 3 Matches Free + Download App */}
       <section
-        aria-label="Official WhatsApp Support"
-        className="relative overflow-hidden rounded-2xl border-2 border-emerald-500/45 bg-gradient-to-r from-[#111D18] via-[#131820] to-[#171312] p-5 shadow-xl shadow-emerald-950/30 sm:p-6"
+        aria-labelledby="matches-heading"
+        className="rounded-2xl border border-[#FF6B00]/45 bg-[#0D0F16] p-5 sm:p-6"
       >
-        <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-          <div className="flex items-start gap-4">
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-green-600 text-white shadow-lg shadow-emerald-500/25">
-              <MessageCircle className="h-7 w-7 stroke-[2.4]" />
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-extrabold">
+              <span className="text-[#FF8A3D]">Zero E-Sports Official</span>
+              <span aria-hidden="true" className="text-zinc-600">·</span>
+              <span className="inline-flex items-center gap-1 text-emerald-400">
+                <Flame className="h-3.5 w-3.5" />
+                3 Matches Free
+              </span>
             </div>
-            <div>
-              <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-400">
-                Official Arena Helpline · 24/7 Support
-              </p>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h2 className="font-display text-2xl font-extrabold text-white sm:text-3xl">
-                  WhatsApp Contact:
-                </h2>
-                <span className="font-mono-num text-2xl font-extrabold tracking-wide text-emerald-300 sm:text-3xl">
-                  {WHATSAPP_SUPPORT_DISPLAY}
-                </span>
-              </div>
-              <p className="mt-1 text-xs font-semibold text-zinc-300 sm:text-sm">
-                Match rooms, deposit verification ya kisi bhi madad ke liye sab players is WhatsApp number par rabta karein.
-              </p>
-            </div>
+            <h1
+              id="matches-heading"
+              className="font-display mt-1 text-3xl font-black tracking-wide text-white sm:text-4xl [text-wrap:balance]"
+            >
+              {onlyJoinedFilter
+                ? 'Joined Matches'
+                : selectedMode === 'All'
+                  ? 'All Live Matches'
+                  : `${selectedMode} Matches`}
+            </h1>
+            <p className="mt-1.5 text-xs font-semibold text-zinc-300 sm:text-sm">
+              <span className="font-mono-num font-bold text-white">{arenaSummary.activeMatches}</span>{' '}
+              Matches ·{' '}
+              <span className="font-mono-num font-bold text-emerald-400">{arenaSummary.openSeats}</span>{' '}
+              Seats Left · Total Prize{' '}
+              <span className="font-mono-num font-bold text-amber-300">
+                Rs {arenaSummary.prizePool.toLocaleString('en-PK')}
+              </span>
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onOpenAiHelp}
-              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-[#FF6B00]/25 transition-transform active:scale-[0.98]"
-            >
-              <Bot className="h-4 w-4 stroke-[2.4]" />
-              AI Voice Help
-            </button>
-            <a
-              href={WHATSAPP_SUPPORT_LINK}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-emerald-500/25 transition-transform active:scale-[0.98]"
-            >
-              <MessageCircle className="h-4 w-4 stroke-[2.4]" />
-              WhatsApp Chat
-            </a>
-            <button
-              type="button"
-              onClick={() => void onCopy(WHATSAPP_SUPPORT_NUMBER, 'WhatsApp Number')}
-              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border-2 border-white/15 bg-[#191C26] px-4 py-2.5 text-xs font-extrabold text-white transition-colors hover:border-emerald-400"
-            >
-              <Copy className="h-4 w-4" />
-              Copy Number
-            </button>
+          <div className="shrink-0">
+            <PWAInstallButton variant="compact" />
           </div>
         </div>
-      </section>
 
-      {/* Beginner 3-Step Visual Guide: Kaise Khelein */}
-      <section
-        aria-label="Kaise Khelein Guide"
-        className="rounded-2xl border border-white/15 bg-[#13151D] p-5 shadow-lg"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-[#FF7A1A]">
-              Naye Players Ke Liye Asaan Guide
-            </p>
-            <h2 className="font-display mt-0.5 text-xl font-extrabold text-white sm:text-2xl">
-              3 Asaan Steps: Match Kaise Khelein?
-            </h2>
-          </div>
+        {/* Simple Mode Filter Bar */}
+        <div className="mt-4 flex items-center gap-2 overflow-x-auto border-t border-white/10 pt-4 pb-1">
           <button
             type="button"
-            onClick={onOpenAiHelp}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2 text-xs font-extrabold text-amber-300 transition-colors hover:bg-amber-500/20"
+            onClick={() => {
+              setSelectedMode('All');
+              setOnlyJoinedFilter(false);
+              setOnlyOpenFilter(false);
+            }}
+            className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 text-xs font-extrabold transition-colors ${
+              selectedMode === 'All' && !onlyJoinedFilter && !onlyOpenFilter
+                ? 'border-[#FF6B00] bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] text-white'
+                : 'border-white/10 bg-[#151822] text-zinc-300 hover:border-white/25 hover:text-white'
+            }`}
           >
-            <Bot className="h-3.5 w-3.5" />
-            Samajh Na Aaye? AI Se Poochein
-          </button>
-        </div>
-
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-          <div className="flex items-start gap-3 rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-            <span className="font-mono-num flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FF6B00] text-sm font-extrabold text-white">
-              1
-            </span>
-            <div>
-              <p className="text-sm font-extrabold text-white">Match Chunein &amp; Join Karein</p>
-              <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
-                Neeche apna mode select karein aur orange{' '}
-                <span className="font-bold text-white">Abhi Join Karein</span> button dabaein. Free Bonus ya Top-Up Tokens se entry hogi.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-start gap-3 rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-            <span className="font-mono-num flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FF6B00] text-sm font-extrabold text-white">
-              2
-            </span>
-            <div>
-              <p className="text-sm font-extrabold text-white">Room ID &amp; Password Copy Karein</p>
-              <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
-                Join karte hi{' '}
-                <span className="font-bold text-emerald-300">Room ID &amp; Password</span> milega. Match time par game ke Custom Room mein enter karein.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-start gap-3 rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-            <span className="font-mono-num flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500 text-sm font-extrabold text-white">
-              3
-            </span>
-            <div>
-              <p className="text-sm font-extrabold text-white">Kills &amp; Rank Se PKR Jeetein</p>
-              <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
-                Match jeetne par PKR seedhe aapke{' '}
-                <button
-                  type="button"
-                  onClick={() => onNavigate('wallet')}
-                  className="font-bold text-amber-300 underline"
-                >
-                  Wallet
-                </button>{' '}
-                mein aate hain — JazzCash / Easypaisa se nikalein.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Hero Carousel + Highlights */}
-      <section className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-12">
-        <div className="relative min-h-[220px] overflow-hidden rounded-2xl border border-white/15 bg-[#13151D] shadow-xl sm:min-h-[260px] lg:col-span-8">
-          <img
-            src={currentSlide.image}
-            alt={currentSlide.title}
-            referrerPolicy="no-referrer"
-            className="h-64 w-full object-cover transition-opacity duration-300 sm:h-72 lg:h-full"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0A0B0F] via-[#0A0B0F]/60 to-transparent" />
-
-          <div className="absolute inset-x-0 bottom-0 flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-end sm:p-6">
-            <div className="max-w-lg">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-[#FF7A1A]">
-                Arena Guide · Slide {slideIdx + 1} of {HERO_SLIDES.length}
-              </p>
-              <h1 className="font-display mt-1 text-2xl font-extrabold text-white sm:text-3xl [text-wrap:balance]">
-                {currentSlide.title}
-              </h1>
-              <p className="mt-1.5 text-xs font-medium leading-relaxed text-zinc-200 sm:text-sm">
-                {currentSlide.subtitle}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate(currentSlide.targetPage)}
-              className="min-h-[44px] shrink-0 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-[#FF6B00]/25 transition-transform active:scale-[0.98]"
-            >
-              {currentSlide.actionLabel}
-            </button>
-          </div>
-
-          <div className="absolute right-4 top-4 flex items-center gap-2">
-            <button
-              type="button"
-              aria-label="Previous slide"
-              onClick={() =>
-                setSlideIdx(
-                  (prev) => (prev - 1 + HERO_SLIDES.length) % HERO_SLIDES.length,
-                )
-              }
-              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-white/20 bg-black/60 text-white backdrop-blur-sm transition-colors hover:border-[#FF6B00]"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              aria-label="Next slide"
-              onClick={() => setSlideIdx((prev) => (prev + 1) % HERO_SLIDES.length)}
-              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-white/20 bg-black/60 text-white backdrop-blur-sm transition-colors hover:border-[#FF6B00]"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Side Action Cards */}
-        <div className="flex flex-col gap-4 lg:col-span-4">
-          <button
-            type="button"
-            onClick={() => onNavigate('tasks')}
-            className="flex flex-1 flex-col justify-between rounded-2xl border border-white/15 bg-gradient-to-br from-[#161924] to-[#11131B] p-5 text-left shadow-lg transition-colors hover:border-[#FF6B00]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00]"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-wider text-[#FF7A1A]">
-                  Khaas Challenges
-                </p>
-                <h2 className="font-display mt-1 text-2xl font-extrabold text-white">
-                  Bonus Token Hub
-                </h2>
-              </div>
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FF6B00]/20 text-[#FF7A1A]">
-                <Target className="h-5 w-5 stroke-[2.2]" />
-              </div>
-            </div>
-            <p className="mt-3 text-xs font-medium leading-relaxed text-zinc-300">
-              Free Ads, Spin wheel aur Tasks se Bonus Tokens kamayein (sirf match entry ke liye).
-            </p>
-            <span className="mt-4 inline-flex items-center gap-1 text-xs font-extrabold text-white">
-              Free Rewards Kholen <ChevronRight className="h-3.5 w-3.5" />
-            </span>
+            All ({tours.length})
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSelectedMode('Daily Scrims')}
-            className="flex flex-1 flex-col justify-between rounded-2xl border border-white/15 bg-gradient-to-br from-[#181822] to-[#11131B] p-5 text-left shadow-lg transition-colors hover:border-amber-500/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
-                  Daily Custom Lobbies
-                </p>
-                <h2 className="font-display mt-1 text-2xl font-extrabold text-white">
-                  Elite Tournaments
-                </h2>
-              </div>
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-400">
-                <Crown className="h-5 w-5 stroke-[2.2]" />
-              </div>
-            </div>
-            <p className="mt-3 text-xs font-medium leading-relaxed text-zinc-300">
-              Rozana ke custom matches aur slots seedha neeche dekhein aur seat book karein.
-            </p>
-          </button>
-
-          <PWAInstallButton variant="full" />
-        </div>
-      </section>
-
-      {/* Arena Modes Selector */}
-      <section aria-labelledby="arena-modes-heading">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2
-              id="arena-modes-heading"
-              className="font-display text-2xl font-extrabold tracking-wide text-white sm:text-3xl"
-            >
-              Step 1 · Arena Modes
-            </h2>
-            <p className="text-xs font-semibold text-zinc-400">
-              Apna pasandida game mode dabaein (ya neeche sab matches dekhein)
-            </p>
-          </div>
-          {selectedMode !== 'All' && (
-            <button
-              type="button"
-              onClick={() => setSelectedMode('All')}
-              className="min-h-[40px] whitespace-nowrap rounded-xl border border-white/15 bg-[#191C26] px-4 py-2 text-xs font-extrabold text-white hover:border-[#FF6B00]"
-            >
-              Show All Modes
-            </button>
-          )}
-        </div>
-
-        <div className="mt-4 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">
           {ARENA_MODES.map((mode) => {
-            const Icon = getModeIcon(mode.id);
-            const active = selectedMode === mode.id;
+            const active = selectedMode === mode.id && !onlyJoinedFilter;
+            const liveCount = modeCounts.get(mode.id) ?? 0;
             return (
               <button
                 key={mode.id}
                 type="button"
-                onClick={() =>
-                  setSelectedMode((prev) => (prev === mode.id ? 'All' : mode.id))
-                }
-                className={`group flex min-h-[104px] flex-col justify-between rounded-2xl border-2 p-4 text-left shadow-lg transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6B00] ${
+                onClick={() => {
+                  setOnlyJoinedFilter(false);
+                  setSelectedMode((prev) => (prev === mode.id ? 'All' : mode.id));
+                }}
+                className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 text-xs font-extrabold transition-colors ${
                   active
-                    ? 'border-[#FF6B00] bg-gradient-to-br from-[#FF6B00]/20 to-[#161822]'
-                    : 'border-white/12 bg-gradient-to-br from-[#171A26] to-[#11131B] hover:border-amber-400/50'
+                    ? 'border-[#FF6B00] bg-[#FF6B00] text-white'
+                    : 'border-white/10 bg-[#151822] text-zinc-300 hover:border-white/25 hover:text-white'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-display text-lg font-extrabold tracking-wide text-white sm:text-xl">
-                    {mode.title}
-                  </span>
-                  <div
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                      active
-                        ? 'bg-[#FF6B00] text-white'
-                        : 'bg-[#1F2333] text-amber-400 group-hover:bg-[#FF6B00]/20'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 stroke-[2.3]" />
-                  </div>
-                </div>
-                <span className="font-mono-num mt-2 text-xs font-extrabold text-amber-300">
-                  {mode.caption}
-                </span>
+                {mode.title}
+                {liveCount > 0 ? ` (${liveCount})` : ''}
               </button>
             );
           })}
+
+          {openMatchesCount > 0 && openMatchesCount < tours.length && (
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyOpenFilter((prev) => !prev);
+                setOnlyJoinedFilter(false);
+              }}
+              className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 text-xs font-extrabold transition-colors ${
+                onlyOpenFilter
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                  : 'border-white/10 bg-[#151822] text-zinc-300 hover:border-emerald-400/50'
+              }`}
+            >
+              Open ({openMatchesCount})
+            </button>
+          )}
+
+          {myJoinedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyJoinedFilter((prev) => !prev);
+                setOnlyOpenFilter(false);
+              }}
+              className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 text-xs font-extrabold transition-colors ${
+                onlyJoinedFilter
+                  ? 'border-emerald-400 bg-emerald-500 text-[#051811]'
+                  : 'border-emerald-500/35 bg-[#101815] text-emerald-300 hover:border-emerald-400'
+              }`}
+            >
+              My Matches ({myJoinedCount})
+            </button>
+          )}
         </div>
       </section>
 
-      {/* Active Tournaments */}
-      <section aria-labelledby="tournaments-heading">
-        <div className="flex flex-wrap items-baseline justify-between gap-4">
-          <div>
-            <h2
-              id="tournaments-heading"
-              className="font-display text-2xl font-extrabold tracking-wide text-white sm:text-3xl"
+      {/* Pure Matches Grid */}
+      {filteredTours.length === 0 ? (
+        <div className="rounded-2xl border border-white/10 bg-[#0D0F16] p-10 text-center">
+          <Trophy className="mx-auto h-10 w-10 text-zinc-600" />
+          <p className="mt-3 text-base font-extrabold text-white">
+            {tours.length === 0
+              ? 'Abhi koi match nahi hai'
+              : onlyJoinedFilter
+                ? 'Aapne abhi koi match join nahi kiya'
+                : onlyOpenFilter
+                  ? 'Abhi koi khali seat wala match nahi hai'
+                  : `${selectedMode} mein abhi koi match nahi hai`}
+          </p>
+          <p className="mt-1 text-xs font-medium text-zinc-400">
+            {tours.length === 0
+              ? 'Admin naya match banayega to yahan foran show hoga.'
+              : 'Dusre modes dekhne ke liye All button dabayein.'}
+          </p>
+          {(selectedMode !== 'All' || onlyJoinedFilter || onlyOpenFilter) && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMode('All');
+                setOnlyJoinedFilter(false);
+                setOnlyOpenFilter(false);
+              }}
+              className="mt-4 min-h-[44px] whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-extrabold text-white"
             >
-              {selectedMode === 'All'
-                ? 'Step 2 · Active Tournaments'
-                : `${selectedMode} Tournaments`}
-            </h2>
-            <p className="text-xs font-semibold text-zinc-400">
-              Match join karne ke baad Room ID &amp; Password turant mil jata hai
-            </p>
-          </div>
-          <span className="font-mono-num tabular-nums text-xs font-extrabold text-zinc-300">
-            {filteredTours.length} {filteredTours.length === 1 ? 'Match' : 'Matches'}
-          </span>
+              Show All Matches
+            </button>
+          )}
         </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {filteredTours.map((tour) => {
+            const joined = joinedMap.get(tour.id);
+            const tourStatus = tour.status || 'open';
+            const isLeague = tour.type === 'League Room';
+            const isScrim = tour.type === 'Scrim' || tour.type === 'Daily Scrims';
+            const isGroupMatch = isGroupMatchType(tour.type);
+            const effectiveSlotsTotal = isGroupMatch
+              ? Math.min(GROUP_MATCH_MAX_SLOTS, tour.slotsTotal)
+              : tour.slotsTotal;
+            const isFull = tour.slotsFilled >= effectiveSlotsTotal;
+            const isClosed = tourStatus === 'closed';
+            const isLive = tourStatus === 'live';
+            const isEnded = tourStatus === 'ended';
+            const isJoinBlocked = isFull || isClosed || isLive || isEnded;
+            const seatsLeft = Math.max(0, effectiveSlotsTotal - tour.slotsFilled);
+            const fillPercent =
+              effectiveSlotsTotal > 0
+                ? Math.min(100, Math.round((tour.slotsFilled / effectiveSlotsTotal) * 100))
+                : 0;
+            const isBr = tour.type === 'BR' || tour.type === 'BR Duo';
+            const isDuoMode = tour.type === 'BR Duo' || tour.type === 'Duo';
+            const brPerKill = isBr ? tour.perKill ?? DEFAULT_BR_PER_KILL : 0;
+            const hasRankPrizes = isBr || isGroupMatch;
+            const maxPosCount = isGroupMatch ? GROUP_MATCH_MAX_SLOTS : 20;
+            const rawPositions =
+              tour.positionPrizes !== undefined
+                ? tour.positionPrizes.slice(0, maxPosCount)
+                : isBr
+                  ? DEFAULT_BR_POSITIONS.slice(0, 10)
+                  : [];
+            const activeBrPositions = rawPositions
+              .map((amt, idx) => ({rank: idx + 1, amt: Number(amt) || 0}))
+              .filter((p) => p.amt > 0);
+            const isInlineOpen = expandedJoinTourId === tour.id && !joined && !isJoinBlocked;
+            const activeTab = inlineCardTab[tour.id] ?? null;
 
-        {filteredTours.length === 0 ? (
-          <div className="mt-4 rounded-2xl border border-white/15 bg-[#13151D] p-8 text-center">
-            <p className="text-sm font-extrabold text-white">
-              {tours.length === 0
-                ? 'Abhi koi tournament publish nahi hua'
-                : `${selectedMode} mein abhi koi match active nahi hai`}
-            </p>
-            <p className="mt-1 text-xs font-medium text-zinc-400">
-              {tours.length === 0
-                ? 'Naye matches publish hote hi yahan live show ho jayenge.'
-                : 'Sabhi active matches dekhne ke liye neeche button dabaein.'}
-            </p>
-            <div className="mt-4 flex flex-wrap justify-center gap-3">
-              {selectedMode !== 'All' && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedMode('All')}
-                  className="min-h-[44px] whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-extrabold text-white"
-                >
-                  View All Tournaments
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-            {filteredTours.map((tour) => {
-              const joined = joinedMap.get(tour.id);
-              const tourStatus = tour.status || 'open';
-              const isFull = tour.slotsFilled >= tour.slotsTotal;
-              const isClosed = tourStatus === 'closed';
-              const isLive = tourStatus === 'live';
-              const isEnded = tourStatus === 'ended';
-              const isJoinBlocked = isFull || isClosed || isLive || isEnded;
-              const isBr = tour.type === 'BR' || tour.type === 'BR Duo';
-              const isDuoMode = tour.type === 'BR Duo' || tour.type === 'Duo';
-              const brPerKill = tour.perKill ?? DEFAULT_BR_PER_KILL;
-              const rawPositions =
-                tour.positionPrizes !== undefined
-                  ? tour.positionPrizes.slice(0, 20)
-                  : DEFAULT_BR_POSITIONS.slice(0, 10);
-              const activeBrPositions = rawPositions
-                .map((amt, idx) => ({rank: idx + 1, amt: Number(amt) || 0}))
-                .filter((p) => p.amt > 0);
-              const showBrBreakdown = isBr && (brPerKill > 0 || activeBrPositions.length > 0);
+            return (
+              <article
+                key={tour.id}
+                className={`flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border p-5 transition-colors ${
+                  isLive
+                    ? 'border-emerald-400/60 bg-[#0D1614]'
+                    : joined
+                      ? 'border-emerald-500/45 bg-[#0D1513]'
+                      : isLeague
+                        ? 'border-amber-400/45 bg-[#12110C]'
+                        : isScrim
+                          ? 'border-sky-400/40 bg-[#0D1219]'
+                          : 'border-white/15 bg-[#0E1017] hover:border-[#FF6B00]/65'
+                }`}
+              >
+                <div>
+                  {/* Status + Seat Count Line */}
+                  <div className="flex items-center justify-between gap-2 text-xs font-extrabold">
+                    {isLive ? (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                        <Radio className="h-4 w-4" />
+                        Live Now
+                      </span>
+                    ) : isClosed ? (
+                      <span className="inline-flex items-center gap-1.5 text-red-400">
+                        <Lock className="h-4 w-4" />
+                        Closed
+                      </span>
+                    ) : isEnded ? (
+                      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                        <Trophy className="h-4 w-4" />
+                        Completed
+                      </span>
+                    ) : joined ? (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                        <CheckCircle2 className="h-4 w-4" />
+                        {tour.roomId ? 'Joined · Room Ready' : 'Joined'}
+                      </span>
+                    ) : isFull ? (
+                      <span className="text-red-400">Full</span>
+                    ) : (
+                      <span className="text-emerald-400">Open · Join Now</span>
+                    )}
 
-              return (
-                <article
-                  key={tour.id}
-                  className="flex flex-col justify-between rounded-2xl border border-white/15 bg-gradient-to-b from-[#161924] to-[#11131B] p-5 shadow-lg"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-3">
-                      {isLive ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-400">
-                          <Radio className="h-4 w-4 stroke-[2.4]" />
-                          LIVE · Match Start Ho Gaya Hai
-                        </span>
-                      ) : isClosed ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
-                          <Lock className="h-4 w-4 stroke-[2.3]" />
-                          Registration Closed
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-400">
-                          <CheckCircle2 className="h-4 w-4 stroke-[2.3]" />
-                          {joined
-                            ? 'Joined (Seat Pakki)'
-                            : isFull
-                              ? 'Room Full'
-                              : 'Open · Join Kar Sakte Hain'}
-                        </span>
-                      )}
-                      <span className="font-mono-num tabular-nums text-xs font-bold text-zinc-300">
-                        {tour.slotsFilled}/{tour.slotsTotal} {isDuoMode ? 'Duos' : 'Players'}
+                    <span className="font-mono-num text-zinc-200">
+                      {tour.slotsFilled}/{effectiveSlotsTotal}{' '}
+                      {isGroupMatch ? 'Groups' : isDuoMode ? 'Duos' : 'Seats'}
+                    </span>
+                  </div>
+
+                  {/* Match Title & Time */}
+                  <h2 className="font-display mt-2 text-2xl font-extrabold tracking-wide text-white sm:text-[26px]">
+                    {tour.name}
+                  </h2>
+                  <p className="mt-0.5 text-xs font-semibold text-zinc-300">
+                    {tour.type} · {tour.time} · {tour.platform}
+                    {isGroupMatch ? ' · 1 IGL = 1 Group' : ''}
+                  </p>
+
+                  {/* Seat / Group Progress Bar */}
+                  <div className="mt-3.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span className={seatsLeft > 0 ? 'text-zinc-300' : 'text-red-400'}>
+                        {seatsLeft > 0
+                          ? isGroupMatch
+                            ? `${seatsLeft} Groups Khali`
+                            : `${seatsLeft} Seats Khali`
+                          : isGroupMatch
+                            ? '12 Groups Full · Closed'
+                            : 'Room Full'}
+                      </span>
+                      <span className="font-mono-num text-amber-300">{fillPercent}%</span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#1C202C]">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          isFull
+                            ? 'bg-red-500'
+                            : 'bg-gradient-to-r from-[#FF7A00] via-amber-400 to-emerald-400'
+                        }`}
+                        style={{width: `${fillPercent}%`}}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Simple 3-Number Strip: Entry | Prize | Per Kill */}
+                  <div
+                    className={`mt-4 grid gap-3 border-y border-white/10 py-3.5 ${
+                      isBr && brPerKill > 0 ? 'grid-cols-3' : 'grid-cols-2'
+                    }`}
+                  >
+                    <div>
+                      <span className="block text-[11px] font-semibold text-zinc-400">
+                        Entry Fee
+                      </span>
+                      <span className="font-mono-num text-xl font-black text-white">
+                        {tour.entry === 0 ? 'FREE' : `${tour.entry} Tok`}
                       </span>
                     </div>
-
-                    <h3 className="font-display mt-2 text-2xl font-extrabold text-white">
-                      {tour.name}
-                    </h3>
-
-                    <p className="mt-1 text-xs font-semibold text-zinc-400">
-                      {tour.type} · {tour.time} · {tour.platform}
-                      {isDuoMode ? ' · 1 Join = Apna + Partner UID' : ''}
-                    </p>
-
-                    <div
-                      className={`mt-4 grid gap-3 border-y border-white/10 py-3 ${
-                        isBr && brPerKill > 0 ? 'grid-cols-3' : 'grid-cols-2'
-                      }`}
-                    >
-                      <div>
-                        <span className="block text-xs font-bold text-zinc-400">
-                          Entry Fee
-                        </span>
-                        <span className="font-mono-num text-lg font-extrabold text-white">
-                          {tour.entry} Tokens
-                        </span>
-                        <span className="block text-[11px] font-medium text-zinc-400">
-                          Bonus ya Top-Up
-                        </span>
-                      </div>
-                      <div>
-                        <span className="block text-xs font-bold text-zinc-400">
-                          Prize Pool
-                        </span>
-                        <span className="font-mono-num text-lg font-extrabold text-amber-300">
-                          Rs {tour.prize}
-                        </span>
-                        <span className="block text-[11px] font-medium text-zinc-400">
-                          Withdrawable PKR
-                        </span>
-                      </div>
-                      {isBr && brPerKill > 0 && (
-                        <div>
-                          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
-                            <Crosshair className="h-3.5 w-3.5" />
-                            Per Kill
-                          </span>
-                          <span className="font-mono-num block text-lg font-extrabold text-emerald-300">
-                            Rs {brPerKill}
-                          </span>
-                          <span className="block text-[11px] font-medium text-zinc-400">
-                            Har Kill Par
-                          </span>
-                        </div>
-                      )}
+                    <div>
+                      <span className="block text-[11px] font-semibold text-zinc-400">
+                        Total Prize
+                      </span>
+                      <span className="font-mono-num text-xl font-black text-amber-300">
+                        Rs {tour.prize}
+                      </span>
                     </div>
+                    {isBr && brPerKill > 0 && (
+                      <div>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-400">
+                          <Crosshair className="h-3 w-3 text-emerald-400" />
+                          Per Kill
+                        </span>
+                        <span className="font-mono-num block text-xl font-black text-emerald-400">
+                          Rs {brPerKill}
+                        </span>
+                      </div>
+                    )}
+                  </div>
 
-                    {showBrBreakdown && activeBrPositions.length > 0 && (
-                      <div className="mt-3 rounded-xl border border-white/10 bg-[#0E1017] p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
-                            <Trophy className="h-3.5 w-3.5" />
-                            Top {activeBrPositions.length} Position Prizes (PKR)
+                  {/* Rank Prize Breakdown (Compact) */}
+                  {hasRankPrizes && activeBrPositions.length > 0 && (
+                    <p className="mt-3 text-[11px] font-semibold leading-relaxed text-zinc-300">
+                      <span className="font-bold text-amber-300">
+                        {isGroupMatch ? 'Group Position Prize: ' : 'Rank Prize: '}
+                      </span>
+                      {activeBrPositions.slice(0, 5).map((pos, idx) => (
+                        <React.Fragment key={`${tour.id}-p-${pos.rank}`}>
+                          {idx > 0 ? ' · ' : ''}
+                          <span className="font-mono-num">
+                            #{pos.rank} Rs {pos.amt}
                           </span>
-                          <span className="text-[11px] font-bold text-zinc-400">
-                            Rank Reward
-                          </span>
+                        </React.Fragment>
+                      ))}
+                      {activeBrPositions.length > 5
+                        ? ` · +${activeBrPositions.length - 5} more`
+                        : ''}
+                    </p>
+                  )}
+
+                  {/* Joined Room Credentials */}
+                  {joined && (
+                    <div className="mt-3 space-y-2 rounded-xl border border-emerald-500/35 bg-[#12191A] p-3 text-xs">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {joined.teamName && (
+                            <p className="flex items-center gap-1 font-extrabold text-sky-300">
+                              <Shield className="h-3.5 w-3.5 shrink-0" />
+                              Team: {joined.teamName}
+                            </p>
+                          )}
+                          {joined.groupNumber && (
+                            <span className="font-mono-num rounded-md bg-[#FF6B00]/20 px-2 py-0.5 text-[10px] font-black text-amber-300">
+                              Group {joined.groupNumber}
+                            </span>
+                          )}
                         </div>
-                        <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-5">
-                          {activeBrPositions.map((pos) => (
-                            <div
-                              key={`${tour.id}-pos-${pos.rank}`}
-                              className="flex items-center justify-between rounded-lg border border-white/10 bg-[#171A25] px-2 py-1.5 text-[11px]"
-                            >
-                              <span className="font-extrabold text-zinc-400">
-                                #{pos.rank}
+                        <p className="font-bold text-white">
+                          {joined.groupNumber || isGroupMatch ? 'IGL' : 'IGN'}: {joined.playerName}
+                          {joined.playerInGameUid ? (
+                            <span className="font-mono-num text-amber-300">
+                              {' '}· UID {joined.playerInGameUid}
+                            </span>
+                          ) : null}
+                        </p>
+                      </div>
+
+                      {tour.roomId && tour.roomPass ? (
+                        <div className="grid grid-cols-2 gap-2 border-t border-white/10 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => void onCopy(tour.roomId, 'Room ID')}
+                            className="flex items-center justify-between gap-1 rounded-lg border border-white/10 bg-[#0D0F16] px-2.5 py-1.5 text-left hover:border-[#FF6B00]"
+                          >
+                            <div className="min-w-0">
+                              <span className="block text-[10px] font-bold text-zinc-400">
+                                Room ID
                               </span>
-                              <span className="font-mono-num font-extrabold text-amber-300">
-                                Rs {pos.amt}
+                              <span className="font-mono-num block truncate font-extrabold text-white">
+                                {tour.roomId}
                               </span>
                             </div>
-                          ))}
+                            <Copy className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onCopy(tour.roomPass, 'Room Password')}
+                            className="flex items-center justify-between gap-1 rounded-lg border border-white/10 bg-[#0D0F16] px-2.5 py-1.5 text-left hover:border-[#FF6B00]"
+                          >
+                            <div className="min-w-0">
+                              <span className="block text-[10px] font-bold text-zinc-400">
+                                Password
+                              </span>
+                              <span className="font-mono-num block truncate font-extrabold text-amber-300">
+                                {tour.roomPass}
+                              </span>
+                            </div>
+                            <Copy className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="border-t border-white/10 pt-1.5 text-[11px] font-bold text-amber-300">
+                          Room ID &amp; Password match se pehle yahan aa jayega
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Simple Countdown Line */}
+                  <div className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
+                    <Clock className="h-3.5 w-3.5 text-zinc-400" />
+                    {isLive ? (
+                      <span className="font-bold text-emerald-400">
+                        Match Start Ho Chuka Hai
+                      </span>
+                    ) : isEnded ? (
+                      <span className="text-zinc-400">Match Khatam</span>
+                    ) : (
+                      <>
+                        <span>Starts in</span>
+                        <span className="font-mono-num font-bold text-white">
+                          {formatCountdown(tour.countdownSec)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Inline Participate Form */}
+                {isInlineOpen && (
+                  <form
+                    onSubmit={(e) => void handleConfirmJoin(e, tour)}
+                    className="mt-4 space-y-3 rounded-xl border border-[#FF6B00]/55 bg-[#151823] p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-extrabold text-amber-300">
+                          {isGroupMatch
+                            ? 'IGL Name, Team Name aur Group (1–12) Chunein'
+                            : 'Apna IGN aur Team Name Dalein'}
+                        </p>
+                        <p className="text-[11px] text-zinc-400">
+                          {isGroupMatch
+                            ? '1 IGL = 1 Group · 12 Groups complete hone par auto-close'
+                            : 'Ek Team Name se sirf 1 banda join kar sakta hai'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedJoinTourId(null)}
+                        aria-label="Close entry form"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#0D0F16] text-zinc-300 hover:text-white"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor={`join-name-${tour.id}`}
+                          className="block text-[11px] font-bold text-zinc-200"
+                        >
+                          {isGroupMatch ? 'IGL Name (Leader)' : 'IGN (Game Name)'}
+                        </label>
+                        <input
+                          id={`join-name-${tour.id}`}
+                          type="text"
+                          required
+                          autoFocus
+                          value={playerNameInput}
+                          onChange={(e) => setPlayerNameInput(e.target.value)}
+                          placeholder={isGroupMatch ? 'Apna IGL Name' : 'Apna Game Name'}
+                          className="mt-1 min-h-[42px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3 py-2 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`join-team-${tour.id}`}
+                          className="block text-[11px] font-bold text-sky-300"
+                        >
+                          Team Name (Unique)
+                        </label>
+                        <input
+                          id={`join-team-${tour.id}`}
+                          type="text"
+                          required
+                          value={teamNameInput}
+                          onChange={(e) => setTeamNameInput(e.target.value)}
+                          placeholder="e.g. Zero Squad"
+                          className="mt-1 min-h-[42px] w-full rounded-xl border border-sky-400/40 bg-[#0D0F16] px-3 py-2 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {isGroupMatch && (
+                      <div className="space-y-2 rounded-xl border border-[#FF6B00]/35 bg-[#0D0F16] p-3">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold">
+                          <span className="text-amber-300">
+                            Select Group (1 se 12 Positions)
+                          </span>
+                          <span className="font-mono-num text-emerald-400">
+                            {loadingGroups
+                              ? 'Loading...'
+                              : `${Math.max(0, GROUP_MATCH_MAX_SLOTS - Object.keys(takenGroupsMap).length)} Open`}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
+                          {Array.from({length: GROUP_MATCH_MAX_SLOTS}, (_, i) => i + 1).map(
+                            (groupNum) => {
+                              const takenBy = takenGroupsMap[groupNum];
+                              const isSelected = selectedGroupInput === groupNum && !takenBy;
+                              return (
+                                <button
+                                  key={`pick-g-${tour.id}-${groupNum}`}
+                                  type="button"
+                                  disabled={Boolean(takenBy)}
+                                  onClick={() => setSelectedGroupInput(groupNum)}
+                                  className={`flex min-h-[44px] flex-col items-center justify-center rounded-lg border px-1.5 py-1 text-center transition-colors ${
+                                    takenBy
+                                      ? 'cursor-not-allowed border-red-500/25 bg-[#1B1214] text-zinc-500'
+                                      : isSelected
+                                        ? 'border-[#FF6B00] bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] text-white'
+                                        : 'border-white/15 bg-[#151822] text-zinc-200 hover:border-emerald-400/60'
+                                  }`}
+                                >
+                                  <span className="font-mono-num text-[11px] font-black leading-none">
+                                    G{groupNum}
+                                  </span>
+                                  <span
+                                    className={`mt-0.5 max-w-full truncate text-[9px] font-bold leading-none ${
+                                      takenBy
+                                        ? 'text-red-400'
+                                        : isSelected
+                                          ? 'text-white/95'
+                                          : 'text-emerald-400'
+                                    }`}
+                                  >
+                                    {takenBy ? 'Taken' : 'Open'}
+                                  </span>
+                                </button>
+                              );
+                            },
+                          )}
                         </div>
                       </div>
                     )}
 
-                    <div className="mt-3 flex items-center gap-2 text-xs font-semibold text-zinc-300">
-                      <Clock className="h-3.5 w-3.5 text-[#FF7A1A]" />
-                      {isLive ? (
-                        <span className="font-extrabold text-emerald-400">
-                          Match Shuru Ho Chuka Hai (LIVE)
-                        </span>
-                      ) : (
-                        <>
-                          <span>Shuru hone me:</span>
-                          <span className="font-mono-num font-extrabold text-white">
-                            {formatCountdown(tour.countdownSec)}
-                          </span>
-                        </>
-                      )}
+                    <div>
+                      <label
+                        htmlFor={`join-uid-${tour.id}`}
+                        className="block text-[11px] font-bold text-amber-300"
+                      >
+                        Game UID
+                      </label>
+                      <input
+                        id={`join-uid-${tour.id}`}
+                        type="text"
+                        required
+                        value={playerUidInput}
+                        onChange={(e) => setPlayerUidInput(e.target.value)}
+                        placeholder="e.g. 512098441"
+                        className="font-mono-num mt-1 min-h-[42px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3 py-2 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
+                      />
                     </div>
-                  </div>
 
-                  <div className="mt-4 flex items-center gap-2.5">
-                    {joined ? (
-                      <button
-                        type="button"
-                        onClick={() => onOpenRoom(joined)}
-                        className="min-h-[44px] flex-1 whitespace-nowrap rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 py-2.5 text-xs font-extrabold text-emerald-300 transition-colors hover:bg-emerald-500/25"
-                      >
-                        {tour.roomId
-                          ? 'Room ID & Password Dekhein'
-                          : 'Joined · Room ID Wait Karein'}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={isJoinBlocked || joiningId === tour.id}
-                        onClick={() => openJoinPrompt(tour)}
-                        className="min-h-[44px] flex-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-4 py-2.5 text-xs font-extrabold text-white shadow-md shadow-[#FF6B00]/20 transition-transform active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:bg-none disabled:text-zinc-400"
-                      >
-                        {joiningId === tour.id
-                          ? 'Seat Book Ho Rahi Hai...'
-                          : isLive
-                            ? 'Match LIVE Start Ho Gaya'
-                            : isClosed
-                              ? 'Registration Closed'
-                              : isFull
-                                ? 'Room Full'
-                                : `Abhi Join Karein (${tour.entry} Tokens)`}
-                      </button>
+                    {isDuoMode && (
+                      <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-emerald-500/35 bg-[#0D0F16] p-3 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor={`join-partner-name-${tour.id}`}
+                            className="block text-[11px] font-bold text-emerald-300"
+                          >
+                            Partner Name
+                          </label>
+                          <input
+                            id={`join-partner-name-${tour.id}`}
+                            type="text"
+                            required
+                            value={partnerNameInput}
+                            onChange={(e) => setPartnerNameInput(e.target.value)}
+                            placeholder="Partner Game Name"
+                            className="mt-1 min-h-[40px] w-full rounded-lg border border-white/15 bg-[#151823] px-3 py-1.5 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-emerald-400 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor={`join-partner-uid-${tour.id}`}
+                            className="block text-[11px] font-bold text-emerald-300"
+                          >
+                            Partner UID
+                          </label>
+                          <input
+                            id={`join-partner-uid-${tour.id}`}
+                            type="text"
+                            required
+                            value={partnerUidInput}
+                            onChange={(e) => setPartnerUidInput(e.target.value)}
+                            placeholder="Partner Game UID"
+                            className="font-mono-num mt-1 min-h-[40px] w-full rounded-lg border border-white/15 bg-[#151823] px-3 py-1.5 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-emerald-400 focus:outline-none"
+                          />
+                        </div>
+                      </div>
                     )}
 
                     <button
-                      type="button"
-                      onClick={() => onOpenResult(tour)}
-                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2.5 text-xs font-extrabold text-amber-300 transition-colors hover:bg-amber-500/25"
+                      type="submit"
+                      disabled={
+                        joiningId === tour.id ||
+                        (isGroupMatch && !selectedGroupInput)
+                      }
+                      className="min-h-[46px] w-full whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-4 py-2 text-xs font-extrabold text-white shadow-lg shadow-[#FF6B00]/20 disabled:opacity-60"
                     >
-                      <Trophy className="h-3.5 w-3.5" />
-                      Result
+                      {joiningId === tour.id
+                        ? 'Joining...'
+                        : isGroupMatch && selectedGroupInput
+                          ? tour.entry === 0
+                            ? `Confirm Group ${selectedGroupInput} (FREE)`
+                            : `Confirm Group ${selectedGroupInput} (${tour.entry} Tokens)`
+                          : tour.entry === 0
+                            ? 'Confirm Participate (FREE)'
+                            : `Confirm Participate (${tour.entry} Tokens)`}
+                    </button>
+                  </form>
+                )}
+
+                {/* Action Buttons */}
+                <div className="mt-4 space-y-2">
+                  {joined ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRoom(joined)}
+                      className="min-h-[46px] w-full whitespace-nowrap rounded-xl border border-emerald-400/60 bg-emerald-500/20 px-4 py-2.5 text-sm font-extrabold text-emerald-300 transition-colors hover:bg-emerald-500/30"
+                    >
+                      {tour.roomId ? 'Open Room ID & Password' : 'Joined · Room Coming Soon'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isJoinBlocked || joiningId === tour.id}
+                      onClick={() => toggleInlineJoin(tour)}
+                      className="min-h-[48px] w-full whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-[#FF6B00]/25 transition-transform hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:bg-none disabled:text-zinc-400 disabled:shadow-none"
+                    >
+                      {joiningId === tour.id
+                        ? 'Joining...'
+                        : isInlineOpen
+                          ? 'Cancel'
+                          : isLive
+                            ? 'Match Live'
+                            : isClosed || (isGroupMatch && isFull)
+                              ? isGroupMatch
+                                ? '12 Groups Full · Closed'
+                                : 'Registration Closed'
+                              : isFull
+                                ? 'Room Full'
+                                : isGroupMatch
+                                  ? tour.entry === 0
+                                    ? 'Join Group (FREE)'
+                                    : `Join Group (${tour.entry} Tokens)`
+                                  : tour.entry === 0
+                                    ? 'Participate (FREE)'
+                                    : `Participate (${tour.entry} Tokens)`}
+                    </button>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleCardTab(tour.id, 'teams')}
+                      className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-extrabold transition-colors ${
+                        activeTab === 'teams'
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                          : 'border-white/10 bg-[#151822] text-zinc-200 hover:border-sky-400/60 hover:text-sky-200'
+                      }`}
+                    >
+                      <Users className="h-3.5 w-3.5 shrink-0" />
+                      {isGroupMatch
+                        ? `Groups (${tour.slotsFilled}/${effectiveSlotsTotal})`
+                        : `Teams (${tour.slotsFilled})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleCardTab(tour.id, 'results')}
+                      className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-extrabold transition-colors ${
+                        activeTab === 'results'
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-white/10 bg-[#151822] text-zinc-200 hover:border-amber-400/60 hover:text-amber-200'
+                      }`}
+                    >
+                      <Trophy className="h-3.5 w-3.5 shrink-0" />
+                      Result ({tour.results?.length || 0})
                     </button>
                   </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Join Match Modal: Enter In-Game Name + UID (and Partner Details for BR Duo) */}
-      {joinTargetTour && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="join-modal-title"
-        >
-          <div className="w-full max-w-md rounded-t-3xl border border-white/15 bg-[#13151D] p-6 sm:rounded-2xl">
-            <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-zinc-700 sm:hidden" />
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-wider text-[#FF7A1A]">
-                  {joinTargetTour.type} · Entry {joinTargetTour.entry} Tokens
-                </p>
-                <h3
-                  id="join-modal-title"
-                  className="font-display mt-1 text-2xl font-extrabold text-white"
-                >
-                  {joinTargetTour.name}
-                </h3>
-                <p className="mt-0.5 text-xs text-zinc-400">
-                  Apna In-Game Name aur UID dalein taake Admin aapko room mein verify kar sake
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setJoinTargetTour(null)}
-                aria-label="Close join dialog"
-                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/10 bg-[#191C26] text-zinc-300 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleConfirmJoin} className="mt-4 space-y-3.5">
-              <div>
-                <label
-                  htmlFor="join-player-name"
-                  className="block text-xs font-bold text-zinc-300"
-                >
-                  Apna In-Game Name
-                </label>
-                <input
-                  id="join-player-name"
-                  type="text"
-                  required
-                  value={playerNameInput}
-                  onChange={(e) => setPlayerNameInput(e.target.value)}
-                  placeholder="Game wala naam likhein"
-                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="join-player-uid"
-                  className="block text-xs font-bold text-amber-300"
-                >
-                  Apna In-Game UID Khud Likhein (Lazmi · Auto Nahi)
-                </label>
-                <input
-                  id="join-player-uid"
-                  type="text"
-                  required
-                  value={playerUidInput}
-                  onChange={(e) => setPlayerUidInput(e.target.value)}
-                  placeholder="Apni Free Fire UID likhein (e.g. 512098441)"
-                  className="font-mono-num mt-1.5 min-h-[44px] w-full rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
-                />
-                {defaultPlayerUid ? (
-                  <button
-                    type="button"
-                    onClick={() => setPlayerUidInput(defaultPlayerUid)}
-                    className="mt-1.5 text-[11px] font-bold text-amber-300 underline hover:text-amber-200"
-                  >
-                    Saved Profile UID use karein ({defaultPlayerUid})
-                  </button>
-                ) : null}
-              </div>
-
-              {(joinTargetTour.type === 'BR Duo' || joinTargetTour.type === 'Duo') && (
-                <div className="space-y-3 rounded-xl border border-emerald-500/35 bg-[#111D18] p-3.5">
-                  <p className="text-xs font-extrabold text-emerald-300">
-                    BR Duo · Apne Saathi (Partner) Ki Details Dalein
-                  </p>
-                  <div>
-                    <label
-                      htmlFor="join-partner-name"
-                      className="block text-xs font-bold text-zinc-200"
-                    >
-                      Saathi (Partner) In-Game Name
-                    </label>
-                    <input
-                      id="join-partner-name"
-                      type="text"
-                      required
-                      value={partnerNameInput}
-                      onChange={(e) => setPartnerNameInput(e.target.value)}
-                      placeholder="Partner ka game name"
-                      className="mt-1 min-h-[42px] w-full rounded-lg border border-white/10 bg-[#191C26] px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-emerald-400 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="join-partner-uid"
-                      className="block text-xs font-bold text-zinc-200"
-                    >
-                      Saathi (Partner) In-Game UID
-                    </label>
-                    <input
-                      id="join-partner-uid"
-                      type="text"
-                      required
-                      value={partnerUidInput}
-                      onChange={(e) => setPartnerUidInput(e.target.value)}
-                      placeholder="Partner ka UID likhein"
-                      className="font-mono-num mt-1 min-h-[42px] w-full rounded-lg border border-white/10 bg-[#191C26] px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-emerald-400 focus:outline-none"
-                    />
-                  </div>
                 </div>
-              )}
 
-              <button
-                type="submit"
-                disabled={joiningId === joinTargetTour.id}
-                className="min-h-[46px] w-full whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-[#FF6B00]/25 disabled:opacity-60"
-              >
-                {joiningId === joinTargetTour.id
-                  ? 'Seat Book Ho Rahi Hai...'
-                  : `Join Confirm Karein (${joinTargetTour.entry} Tokens)`}
-              </button>
-            </form>
-          </div>
+                {/* Inline Match Participants / 12 Groups Board */}
+                {activeTab === 'teams' && (
+                  <div className="mt-3">
+                    <MatchParticipantsList
+                      tourId={tour.id}
+                      currentUserUid={userUid}
+                      isGroupMatch={isGroupMatch}
+                    />
+                  </div>
+                )}
+
+                {/* Inline Match Results */}
+                {activeTab === 'results' && (
+                  <div className="mt-3 space-y-2 overflow-hidden rounded-xl border border-amber-400/35 bg-[#121210] p-3">
+                    <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2 text-xs">
+                      <span className="font-extrabold text-amber-300">Match Results</span>
+                      <span className="font-mono-num text-zinc-400">
+                        Prize Rs {tour.prize}
+                      </span>
+                    </div>
+
+                    {!tour.results || tour.results.length === 0 ? (
+                      <p className="py-2 text-center text-xs font-medium text-zinc-400">
+                        Result abhi publish nahi hua.
+                      </p>
+                    ) : (
+                      <div className="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
+                        {tour.results.map((r, rIdx) => {
+                          const isWinner = r.won || r.pkrWon > 0 || r.tokensSent > 0;
+                          const rankNum = r.rank && r.rank > 0 ? r.rank : rIdx + 1;
+                          const posLabel =
+                            rankNum === 1
+                              ? '1st'
+                              : rankNum === 2
+                                ? '2nd'
+                                : rankNum === 3
+                                  ? '3rd'
+                                  : `${rankNum}th`;
+                          return (
+                            <div
+                              key={r.joinId || `res-${rIdx}`}
+                              className={`flex min-w-0 items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                                isWinner
+                                  ? 'border-emerald-500/40 bg-[#101E19]'
+                                  : 'border-white/10 bg-[#17181E]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-extrabold text-white">
+                                  <span
+                                    className={`font-mono-num mr-1.5 ${
+                                      isWinner ? 'text-amber-300' : 'text-zinc-500'
+                                    }`}
+                                  >
+                                    {posLabel}
+                                  </span>
+                                  {r.teamName || r.playerName}
+                                </p>
+                                <p className="truncate text-[11px] text-zinc-300">
+                                  IGN: {r.playerName}
+                                  {r.playerInGameUid ? ` · UID ${r.playerInGameUid}` : ''}
+                                </p>
+                              </div>
+                              <div className="font-mono-num shrink-0 text-right">
+                                {isWinner ? (
+                                  <>
+                                    {r.pkrWon > 0 && (
+                                      <p className="font-black text-emerald-400">
+                                        +Rs {r.pkrWon}
+                                      </p>
+                                    )}
+                                    {r.tokensSent > 0 && (
+                                      <p className="text-[10px] font-bold text-amber-300">
+                                        +{r.tokensSent} Tok
+                                      </p>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="text-[11px] text-zinc-500">Rs 0</span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
         </div>
       )}
+
+      {/* Minimal Help & Download Bar */}
+      <section className="flex flex-col justify-between gap-3 rounded-2xl border border-white/10 bg-[#0D0F16] p-4 sm:flex-row sm:items-center">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <a
+            href={buildWhatsAppUrl(siteSettings.whatsappPrimary)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-[#041812] hover:bg-emerald-400"
+          >
+            <MessageCircle className="h-4 w-4 stroke-[2.5]" />
+            {siteSettings.whatsappPrimaryLabel || 'WhatsApp'}:{' '}
+            {formatPhoneDisplay(siteSettings.whatsappPrimary)}
+          </a>
+          <button
+            type="button"
+            onClick={() =>
+              void onCopy(
+                siteSettings.whatsappPrimary,
+                siteSettings.whatsappPrimaryLabel || 'WhatsApp #1',
+              )
+            }
+            className="inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-[#151822] px-3 text-xs font-bold text-zinc-200 hover:border-emerald-400"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Copy
+          </button>
+
+          {(siteSettings?.whatsappSecondary || '').trim() && (
+            <>
+              <a
+                href={buildWhatsAppUrl(siteSettings.whatsappSecondary)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25"
+              >
+                <MessageCircle className="h-4 w-4" />
+                {siteSettings.whatsappSecondaryLabel || 'Support #2'}:{' '}
+                {formatPhoneDisplay(siteSettings.whatsappSecondary)}
+              </a>
+              <button
+                type="button"
+                onClick={() =>
+                  void onCopy(
+                    siteSettings.whatsappSecondary,
+                    siteSettings.whatsappSecondaryLabel || 'WhatsApp #2',
+                  )
+                }
+                className="inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-[#151822] px-3 text-xs font-bold text-zinc-200 hover:border-emerald-400"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="w-full sm:w-auto sm:min-w-[240px]">
+          <PWAInstallButton variant="full" />
+        </div>
+      </section>
     </div>
   );
 };

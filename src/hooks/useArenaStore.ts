@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -17,9 +17,11 @@ import {
   increment,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
@@ -29,7 +31,10 @@ import {
   DAILY_AD_LIMIT,
   DAILY_SPIN_LIMIT,
   DEFAULT_AVATAR_URL,
+  DEFAULT_SITE_SETTINGS,
+  GROUP_MATCH_MAX_SLOTS,
   INITIAL_TOURNAMENTS,
+  isGroupMatchType,
   WEEKLY_TASKS,
 } from '../data/initialData';
 import {auth, db, googleProvider, handleFirestoreError, OperationType} from '../firebase';
@@ -37,7 +42,12 @@ import type {
   CoinTransfer,
   DepositRequest,
   JoinedTournament,
+  LeaderboardEntry,
   MatchResultEntry,
+  PlayerRole,
+  SiteSettings,
+  SquadPost,
+  SquadPostMode,
   ToastMessage,
   Tournament,
   TournamentStatus,
@@ -60,6 +70,21 @@ function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
 }
 
+function makeTeamLockKey(raw: string): string {
+  const normalized = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  const ascii = normalized
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24);
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i += 1) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0');
+  return `${ascii || 'team'}_${hex}`;
+}
+
 function isPermissionDeniedError(err: unknown): boolean {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
@@ -80,17 +105,38 @@ export function useArenaStore() {
   const [isSecondAdminDoc, setIsSecondAdminDoc] = useState(false);
   const [secondAdminBlocked, setSecondAdminBlocked] = useState(false);
   const [secondAdminUnlocked, setSecondAdminUnlocked] = useState(false);
+  const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [user, setUser] = useState<UserAccount | null>(null);
   const [allPlayers, setAllPlayers] = useState<UserAccount[]>([]);
 
   const [toursRaw, setToursRaw] = useState<Omit<Tournament, 'countdownSec'>[]>([]);
+  const [toursLoaded, setToursLoaded] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [deps, setDeps] = useState<DepositRequest[]>([]);
   const [wds, setWds] = useState<WithdrawRequest[]>([]);
   const [transfers, setTransfers] = useState<CoinTransfer[]>([]);
   const [joins, setJoins] = useState<JoinedTournament[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [needPlayers, setNeedPlayers] = useState<SquadPost[]>([]);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const lastLeaderboardSyncKeyRef = useRef<string>('');
+  const actionLocksRef = useRef<Set<string>>(new Set());
+
+  const runWithLock = useCallback(
+    async <T,>(key: string, task: () => Promise<T>): Promise<T | null> => {
+      if (actionLocksRef.current.has(key)) {
+        return null;
+      }
+      actionLocksRef.current.add(key);
+      try {
+        return await task();
+      } finally {
+        actionLocksRef.current.delete(key);
+      }
+    },
+    [],
+  );
 
   const notify = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     setToast({id: Date.now(), text, tone});
@@ -110,31 +156,50 @@ export function useArenaStore() {
     return () => window.clearInterval(interval);
   }, []);
 
-  // Auth listener
+  // Auth listener with safety fallback so the app never hangs on restricted networks/iframes
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
-      setFirebaseUser(fbUser);
-      if (!fbUser) {
-        setIsSecondAdminDoc(false);
-        setSecondAdminBlocked(false);
-        setSecondAdminUnlocked(false);
-        setAllPlayers([]);
+    const authFallbackTimer = window.setTimeout(() => {
+      setAuthReady(true);
+      setProfileLoaded(true);
+    }, 4000);
+
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      (fbUser) => {
+        window.clearTimeout(authFallbackTimer);
+        setFirebaseUser(fbUser);
+        if (!fbUser) {
+          setIsSecondAdminDoc(false);
+          setSecondAdminBlocked(false);
+          setSecondAdminUnlocked(false);
+          setAllPlayers([]);
+          setUser(null);
+          setProfileLoaded(true);
+          setAuthReady(true);
+          return;
+        }
+
+        try {
+          const savedUid = window.sessionStorage.getItem(SECOND_ADMIN_SESSION_KEY);
+          setSecondAdminUnlocked(savedUid === fbUser.uid);
+        } catch {
+          setSecondAdminUnlocked(false);
+        }
+        setProfileLoaded(false);
+        setAuthReady(true);
+      },
+      (error) => {
+        window.clearTimeout(authFallbackTimer);
+        console.warn('Auth state listener warning:', error);
         setUser(null);
         setProfileLoaded(true);
         setAuthReady(true);
-        return;
-      }
-
-      try {
-        const savedUid = window.sessionStorage.getItem(SECOND_ADMIN_SESSION_KEY);
-        setSecondAdminUnlocked(savedUid === fbUser.uid);
-      } catch {
-        setSecondAdminUnlocked(false);
-      }
-      setProfileLoaded(false);
-      setAuthReady(true);
-    });
-    return unsubscribe;
+      },
+    );
+    return () => {
+      window.clearTimeout(authFallbackTimer);
+      unsubscribe();
+    };
   }, []);
 
   const uid = firebaseUser?.uid || '';
@@ -151,6 +216,51 @@ export function useArenaStore() {
     isOwner || (isStaffAdmin && secondAdminUnlocked),
   );
   const isAdmin = isOwner || isStaffAdmin;
+
+  // Live subscription to public Owner-controlled payment & contact numbers
+  useEffect(() => {
+    const contactPath = 'settings/siteContact';
+    const unsubscribe = onSnapshot(
+      doc(db, 'settings', 'siteContact'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setSiteSettings({
+            jazzcashNumber:
+              typeof data.jazzcashNumber === 'string' && data.jazzcashNumber.trim()
+                ? data.jazzcashNumber.trim()
+                : DEFAULT_SITE_SETTINGS.jazzcashNumber,
+            jazzcashLabel:
+              typeof data.jazzcashLabel === 'string' && data.jazzcashLabel.trim()
+                ? data.jazzcashLabel.trim()
+                : DEFAULT_SITE_SETTINGS.jazzcashLabel,
+            easypaisaNumber:
+              typeof data.easypaisaNumber === 'string' ? data.easypaisaNumber.trim() : '',
+            whatsappPrimary:
+              typeof data.whatsappPrimary === 'string' && data.whatsappPrimary.trim()
+                ? data.whatsappPrimary.trim()
+                : DEFAULT_SITE_SETTINGS.whatsappPrimary,
+            whatsappPrimaryLabel:
+              typeof data.whatsappPrimaryLabel === 'string' && data.whatsappPrimaryLabel.trim()
+                ? data.whatsappPrimaryLabel.trim()
+                : DEFAULT_SITE_SETTINGS.whatsappPrimaryLabel,
+            whatsappSecondary:
+              typeof data.whatsappSecondary === 'string' ? data.whatsappSecondary.trim() : '',
+            whatsappSecondaryLabel:
+              typeof data.whatsappSecondaryLabel === 'string' && data.whatsappSecondaryLabel.trim()
+                ? data.whatsappSecondaryLabel.trim()
+                : DEFAULT_SITE_SETTINGS.whatsappSecondaryLabel,
+          });
+        } else {
+          setSiteSettings(DEFAULT_SITE_SETTINGS);
+        }
+      },
+      (error) => {
+        console.warn(`Unable to load ${contactPath}`, error);
+      },
+    );
+    return unsubscribe;
+  }, []);
 
   // Live subscription to Second Admin block status
   useEffect(() => {
@@ -169,7 +279,8 @@ export function useArenaStore() {
         }
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, statusPath);
+        console.warn(`Unable to load ${statusPath}:`, error);
+        setSecondAdminBlocked(false);
       },
     );
     return unsubscribe;
@@ -188,7 +299,8 @@ export function useArenaStore() {
         setIsSecondAdminDoc(snap.exists());
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, adminPath);
+        console.warn(`Unable to load ${adminPath}:`, error);
+        setIsSecondAdminDoc(false);
       },
     );
     return unsubscribe;
@@ -211,14 +323,14 @@ export function useArenaStore() {
             updatedAt: serverTimestamp(),
           });
         }
-        if (!secretSnap.exists()) {
+        if (!secretSnap.exists() || secretSnap.data().passcode === '82600') {
           await setDoc(doc(db, 'settings', 'secondAdminSecret'), {
-            passcode: '82600',
+            passcode: '123456',
             updatedAt: serverTimestamp(),
           });
         }
       } catch {
-        // Non-blocking fallback: firestore.rules defaults unblocked + 82600 if absent
+        // Non-blocking fallback: firestore.rules defaults unblocked + 123456 if absent
       }
     })();
     return () => {
@@ -232,7 +344,7 @@ export function useArenaStore() {
       setAllPlayers([]);
       return;
     }
-    const q = query(collection(db, 'players'), limit(100));
+    const q = query(collection(db, 'players'), limit(500));
     const unsubscribe = onSnapshot(
       q,
       (snap) => {
@@ -276,8 +388,16 @@ export function useArenaStore() {
 
   // Player profile subscription (server-verified fallback prevents false logout/missing ID on resume)
   useEffect(() => {
-    if (!authReady || !uid || !emailVerified) return;
+    if (!authReady || !uid) return;
+    if (!emailVerified) {
+      setUser(null);
+      setProfileLoaded(true);
+      return;
+    }
     let active = true;
+    const profileFallbackTimer = window.setTimeout(() => {
+      if (active) setProfileLoaded(true);
+    }, 5000);
     const playerRef = doc(db, 'players', uid);
 
     const mapPlayerDoc = (d: Record<string, unknown>): UserAccount => ({
@@ -373,14 +493,143 @@ export function useArenaStore() {
     );
     return () => {
       active = false;
+      window.clearTimeout(profileFallbackTimer);
       unsubscribe();
     };
   }, [authReady, uid, emailVerified, firebaseUser?.email]);
+
+  // Public PII-free Leaderboard subscription
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified) {
+      setLeaderboard([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'leaderboard'),
+      orderBy('wins', 'desc'),
+      limit(50),
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const list: LeaderboardEntry[] = snap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              uid: String(d.uid || docSnap.id),
+              name: String(d.name || 'Player'),
+              pic: String(d.pic || DEFAULT_AVATAR_URL),
+              team: String(d.team || ''),
+              wins: Number(d.wins ?? 0),
+              xp: Number(d.xp ?? 0),
+              pkrWon: Number(d.pkrWon ?? 0),
+            };
+          })
+          .filter((entry) => entry.wins > 0)
+          .sort((a, b) => {
+            if (b.wins !== a.wins) return b.wins - a.wins;
+            if (b.pkrWon !== a.pkrWon) return b.pkrWon - a.pkrWon;
+            return b.xp - a.xp;
+          });
+        setLeaderboard(list);
+      },
+      (error) => {
+        console.warn('Leaderboard listener warning:', error);
+      },
+    );
+    return unsubscribe;
+  }, [authReady, uid, emailVerified]);
+
+  // Sync current player's safe stats to public leaderboard ONLY if verified match winner (wins > 0)
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified || !user) return;
+    if (user.wins <= 0) return;
+
+    const picUrl = (user.pic || DEFAULT_AVATAR_URL).slice(0, 44000);
+    const teamStr = (user.team || '').slice(0, 60);
+    const syncKey = `${uid}|${user.name}|${picUrl.length}|${teamStr}|${user.wins}|${user.xp}|${user.pkr}`;
+    if (lastLeaderboardSyncKeyRef.current === syncKey) return;
+
+    const existing = leaderboard.find((e) => e.uid === uid);
+    if (
+      existing &&
+      existing.name === user.name &&
+      existing.team === teamStr &&
+      existing.wins === user.wins &&
+      existing.xp === user.xp &&
+      existing.pkrWon === user.pkr &&
+      existing.pic === picUrl
+    ) {
+      lastLeaderboardSyncKeyRef.current = syncKey;
+      return;
+    }
+
+    lastLeaderboardSyncKeyRef.current = syncKey;
+    const syncedPkrWon = existing
+      ? Math.min(existing.pkrWon, Math.max(0, Math.floor(user.pkr)))
+      : Math.max(0, Math.floor(user.pkr));
+    void setDoc(doc(db, 'leaderboard', uid), {
+      uid,
+      name: user.name.slice(0, 60) || 'Player',
+      pic: picUrl,
+      team: teamStr,
+      wins: Math.max(1, Math.floor(user.wins)),
+      xp: Math.max(0, Math.floor(user.xp)),
+      pkrWon: syncedPkrWon,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {
+      // Non-blocking retry on next state update
+      lastLeaderboardSyncKeyRef.current = '';
+    });
+  }, [authReady, uid, emailVerified, user, leaderboard]);
+
+  // Need Player role recruitment subscription
+  useEffect(() => {
+    if (!authReady || !uid || !emailVerified) {
+      setNeedPlayers([]);
+      return;
+    }
+    const q = query(collection(db, 'needPlayers'), limit(60));
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const list: SquadPost[] = snap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            const createdAtMs =
+              d.createdAt instanceof Timestamp ? d.createdAt.toMillis() : 0;
+            return {
+              id: String(d.id || docSnap.id),
+              authorUid: String(d.authorUid || ''),
+              authorName: String(d.authorName || 'Player'),
+              inGameUid: String(d.inGameUid || ''),
+              squadName: String(d.squadName || ''),
+              role: (d.role || 'Primary') as PlayerRole,
+              mode: (d.mode || 'League Room') as SquadPostMode,
+              playersNeeded: Math.min(4, Math.max(1, Number(d.playersNeeded ?? 1))),
+              whatsapp: String(d.whatsapp || ''),
+              note: String(d.note || ''),
+              status: (d.status === 'Filled' ? 'Filled' : 'Open') as SquadPost['status'],
+              interestedCount: Math.max(0, Number(d.interestedCount ?? 0)),
+              createdAt: formatTimestamp(d.createdAt),
+              createdAtMs,
+            };
+          })
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setNeedPlayers(list);
+      },
+      (error) => {
+        console.warn('NeedPlayers listener warning:', error);
+      },
+    );
+    return unsubscribe;
+  }, [authReady, uid, emailVerified]);
 
   // Tournaments subscription
   useEffect(() => {
     if (!authReady || !uid || !emailVerified) {
       setToursRaw([]);
+      setToursLoaded(false);
       return;
     }
     const q = query(collection(db, 'tournaments'), limit(50));
@@ -412,8 +661,17 @@ export function useArenaStore() {
                   joinId: String(r.joinId || ''),
                   playerName: String(r.playerName || 'Player'),
                   playerInGameUid: String(r.playerInGameUid || ''),
+                  teamName: r.teamName ? String(r.teamName) : undefined,
                   partnerName: r.partnerName ? String(r.partnerName) : undefined,
                   partnerInGameUid: r.partnerInGameUid ? String(r.partnerInGameUid) : undefined,
+                  groupNumber:
+                    typeof r.groupNumber === 'number' && Number.isFinite(r.groupNumber) && r.groupNumber >= 1
+                      ? Math.floor(r.groupNumber)
+                      : undefined,
+                  rank:
+                    typeof r.rank === 'number' && Number.isFinite(r.rank) && r.rank > 0
+                      ? Math.floor(r.rank)
+                      : undefined,
                   pkrWon: Number(r.pkrWon ?? 0),
                   tokensSent: Number(r.tokensSent ?? 0),
                   won: Boolean(r.won),
@@ -423,9 +681,11 @@ export function useArenaStore() {
           };
         });
         setToursRaw(list);
+        setToursLoaded(true);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'tournaments');
+        console.warn('Tournaments listener warning:', error);
+        setToursLoaded(true);
       },
     );
     return unsubscribe;
@@ -452,6 +712,12 @@ export function useArenaStore() {
             num: String(d.num || ''),
             playerName: String(d.playerName || 'Player'),
             playerInGameUid: d.playerInGameUid ? String(d.playerInGameUid) : undefined,
+            teamName: d.teamName ? String(d.teamName) : undefined,
+            teamKey: d.teamKey ? String(d.teamKey) : undefined,
+            groupNumber:
+              typeof d.groupNumber === 'number' && Number.isFinite(d.groupNumber) && d.groupNumber >= 1
+                ? Math.floor(d.groupNumber)
+                : undefined,
             partnerName: d.partnerName ? String(d.partnerName) : undefined,
             partnerInGameUid: d.partnerInGameUid ? String(d.partnerInGameUid) : undefined,
             tourId: String(d.tourId || ''),
@@ -473,7 +739,7 @@ export function useArenaStore() {
         setJoins(list);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'joins');
+        console.warn('Joins listener warning:', error);
       },
     );
     return unsubscribe;
@@ -591,6 +857,12 @@ export function useArenaStore() {
     countdownSec: Math.max(0, Math.floor((t.startAtMs - nowMs) / 1000)),
   }));
 
+  const visibleJoins = useMemo(() => {
+    if (!toursLoaded) return joins;
+    const activeIds = new Set(toursRaw.map((t) => t.id));
+    return joins.filter((j) => activeIds.has(j.tourId));
+  }, [joins, toursLoaded, toursRaw]);
+
   const signInWithGoogle = useCallback(async () => {
     try {
       await signInWithPopup(auth, googleProvider);
@@ -691,7 +963,7 @@ export function useArenaStore() {
     }
     setSecondAdminUnlocked(false);
     await signOut(auth);
-    notify('Signed out of Battle Arena PK.', 'info');
+    notify('Signed out of Zero E-Sports Official.', 'info');
   }, [notify]);
 
   const joinTournament = useCallback(
@@ -700,118 +972,211 @@ export function useArenaStore() {
       details?: {
         playerName?: string;
         playerInGameUid?: string;
+        teamName?: string;
+        groupNumber?: number;
         partnerName?: string;
         partnerInGameUid?: string;
       },
     ): Promise<JoinedTournament | null> => {
       if (!user || !firebaseUser) return null;
-      const tour = tours.find((t) => t.id === tourId);
-      if (!tour) return null;
+      return await runWithLock(`join:${tourId}`, async () => {
+        const tour = tours.find((t) => t.id === tourId);
+        if (!tour) return null;
 
-      const existingJoin = joins.find(
-        (j) => j.playerUid === user.uid && j.tourId === tour.id,
-      );
-      if (existingJoin) {
-        notify(`Already joined ${tour.name}. Room details khol rahe hain.`, 'info');
-        return existingJoin;
-      }
-
-      const tourStatus = tour.status || 'open';
-      if (tourStatus !== 'open') {
-        notify(
-          tourStatus === 'live'
-            ? 'Yeh match LIVE start ho chuka hai — ab join nahi ho sakta.'
-            : 'Is match ki registration close ho chuki hai.',
-          'warning',
+        const existingJoin = joins.find(
+          (j) => j.playerUid === user.uid && j.tourId === tour.id,
         );
-        return null;
-      }
+        if (existingJoin) {
+          notify(`Already joined ${tour.name}. Room details khol rahe hain.`, 'info');
+          return existingJoin;
+        }
 
-      if (tour.slotsFilled >= tour.slotsTotal) {
-        notify('Is tournament ke slots full ho chuke hain.', 'warning');
-        return null;
-      }
+        const isGroupMatch = isGroupMatchType(tour.type);
+        const maxAllowedSlots = isGroupMatch
+          ? Math.min(GROUP_MATCH_MAX_SLOTS, tour.slotsTotal)
+          : tour.slotsTotal;
 
-      const cleanPlayerName = (details?.playerName || user.name || 'Player').trim().slice(0, 60);
-      const cleanPlayerUid = (details?.playerInGameUid || '').trim().slice(0, 60);
-      const cleanPartnerName = (details?.partnerName || '').trim().slice(0, 60);
-      const cleanPartnerUid = (details?.partnerInGameUid || '').trim().slice(0, 60);
+        const tourStatus = tour.status || 'open';
+        if (tourStatus !== 'open') {
+          notify(
+            tourStatus === 'live'
+              ? 'Yeh match LIVE start ho chuka hai — ab join nahi ho sakta.'
+              : isGroupMatch
+                ? 'Is match ke 12 groups close ho chuke hain — ab koi aur join nahi kar sakta.'
+                : 'Is match ki registration close ho chuki hai.',
+            'warning',
+          );
+          return null;
+        }
 
-      if (!cleanPlayerName || !cleanPlayerUid) {
-        notify('Apna In-Game Name aur In-Game UID darj karna lazmi hai.', 'warning');
-        return null;
-      }
+        if (tour.slotsFilled >= maxAllowedSlots) {
+          notify(
+            isGroupMatch
+              ? 'All 12 Groups full ho chuke hain — registration close hai!'
+              : 'Is tournament ke slots full ho chuke hain.',
+            'warning',
+          );
+          return null;
+        }
 
-      const isDuoMode = tour.type === 'BR Duo' || tour.type === 'Duo';
-      if (isDuoMode && (!cleanPartnerName || !cleanPartnerUid)) {
-        notify('BR Duo ke liye apne saathi (partner) ka Name aur In-Game UID bhi darj karein.', 'warning');
-        return null;
-      }
+        const cleanPlayerName = (details?.playerName || user.name || 'Player').trim().slice(0, 60);
+        const cleanPlayerUid = (details?.playerInGameUid || '').trim().slice(0, 60);
+        const cleanTeamName = (details?.teamName || '').trim().slice(0, 60);
+        const cleanPartnerName = (details?.partnerName || '').trim().slice(0, 60);
+        const cleanPartnerUid = (details?.partnerInGameUid || '').trim().slice(0, 60);
+        const selectedGroup = isGroupMatch
+          ? Math.floor(Number(details?.groupNumber ?? 0))
+          : 0;
 
-      const totalBalance = user.coins + user.bonusCoins;
-      if (totalBalance < tour.entry) {
-        notify(
-          `Insufficient Entry Fee (${totalBalance} available, ${tour.entry} needed).`,
-          'warning',
-        );
-        return null;
-      }
+        if (!cleanPlayerName || !cleanTeamName || !cleanPlayerUid) {
+          notify(
+            isGroupMatch
+              ? 'Join karne ke liye IGL Name, Team Name aur Game UID zaroori hain.'
+              : 'Participate karne ke liye IGN (Game Name), Team Name aur Game UID zaroori hain.',
+            'warning',
+          );
+          return null;
+        }
 
-      const usedBonus = Math.min(user.bonusCoins, tour.entry);
-      const usedMain = tour.entry - usedBonus;
+        if (isGroupMatch && (!Number.isInteger(selectedGroup) || selectedGroup < 1 || selectedGroup > GROUP_MATCH_MAX_SLOTS)) {
+          notify('Apni team ke liye Group 1 se 12 mein se ek khali Group chunein.', 'warning');
+          return null;
+        }
 
-      const joinId = sanitizeId(`join_${user.uid.slice(0, 12)}_${Date.now()}`);
-      const batch = writeBatch(db);
+        const isDuoMode = tour.type === 'BR Duo' || tour.type === 'Duo';
+        if (isDuoMode && (!cleanPartnerName || !cleanPartnerUid)) {
+          notify('BR Duo ke liye apne saathi (partner) ka Name aur In-Game UID bhi darj karein.', 'warning');
+          return null;
+        }
 
-      batch.update(doc(db, 'players', user.uid), {
-        coins: user.coins - usedMain,
-        bonusCoins: user.bonusCoins - usedBonus,
-        xp: increment(25),
-        joinsCount: increment(1),
-        updatedAt: serverTimestamp(),
-      });
+        const teamKey = makeTeamLockKey(cleanTeamName);
+        const participantRef = doc(db, 'tournaments', tour.id, 'participants', teamKey);
+        const groupLockRef = isGroupMatch
+          ? doc(db, 'tournaments', tour.id, 'groups', `group_${selectedGroup}`)
+          : null;
 
-      batch.update(doc(db, 'tournaments', tour.id), {
-        slotsFilled: increment(1),
-        updatedAt: serverTimestamp(),
-      });
+        // Pre-check live match state + uniqueness so player gets clear feedback
+        const [existingTeamSnap, existingGroupSnap, liveTourSnap] = await Promise.all([
+          getDocFromServer(participantRef).catch(() => null),
+          groupLockRef ? getDocFromServer(groupLockRef).catch(() => null) : Promise.resolve(null),
+          getDocFromServer(doc(db, 'tournaments', tour.id)).catch(() => null),
+        ]);
 
-      const joinPayload: Record<string, unknown> = {
-        id: joinId,
-        playerUid: user.uid,
-        num: user.num,
-        playerName: cleanPlayerName,
-        playerInGameUid: cleanPlayerUid,
-        ...(isDuoMode
-          ? {
-              partnerName: cleanPartnerName,
-              partnerInGameUid: cleanPartnerUid,
-            }
-          : {}),
-        tourId: tour.id,
-        tour: tour.name,
-        type: tour.type,
-        entry: tour.entry,
-        prize: tour.prize,
-        time: tour.time,
-        roomId: tour.roomId,
-        roomPass: tour.roomPass,
-        settled: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+        if (liveTourSnap?.exists()) {
+          const lt = liveTourSnap.data();
+          const liveStatus = String(lt.status || 'open');
+          const liveFilled = Number(lt.slotsFilled ?? 0);
+          const liveTotal = isGroupMatch
+            ? Math.min(GROUP_MATCH_MAX_SLOTS, Number(lt.slotsTotal ?? GROUP_MATCH_MAX_SLOTS))
+            : Number(lt.slotsTotal ?? tour.slotsTotal);
+          if (liveStatus !== 'open' || liveFilled >= liveTotal) {
+            notify(
+              isGroupMatch
+                ? '12 Groups full / closed ho chuke hain — ab koi aur join nahi kar sakta.'
+                : 'Yeh match full ya close ho chuka hai.',
+              'warning',
+            );
+            return null;
+          }
+        }
 
-      batch.set(doc(db, 'joins', joinId), joinPayload);
+        if (existingTeamSnap?.exists()) {
+          notify(
+            `Team "${cleanTeamName}" is match mein pehle hi participate kar chuki hai! Kisi doosre Team Name se join karein.`,
+            'error',
+          );
+          return null;
+        }
 
-      try {
-        await batch.commit();
-        notify(`Joined ${tour.name}! +25 XP earned.`, 'success');
-        return {
+        if (existingGroupSnap?.exists()) {
+          notify(
+            `Group ${selectedGroup} pehle hi kisi IGL ne book kar liya hai! Koi aur khali Group chunein.`,
+            'error',
+          );
+          return null;
+        }
+
+        const serverSnap = await getDocFromServer(doc(db, 'players', user.uid)).catch(() => null);
+        const liveCoins = serverSnap?.exists()
+          ? Math.max(0, Math.floor(Number(serverSnap.data().coins ?? 0)))
+          : user.coins;
+        const liveBonus = serverSnap?.exists()
+          ? Math.max(0, Math.floor(Number(serverSnap.data().bonusCoins ?? 0)))
+          : user.bonusCoins;
+
+        const totalBalance = liveCoins + liveBonus;
+        if (totalBalance < tour.entry) {
+          notify(
+            `Insufficient Entry Fee (${totalBalance} available, ${tour.entry} needed).`,
+            'warning',
+          );
+          return null;
+        }
+
+        const usedBonus = Math.min(liveBonus, tour.entry);
+        const usedMain = tour.entry - usedBonus;
+
+        const currentFilled = liveTourSnap?.exists()
+          ? Math.max(0, Math.floor(Number(liveTourSnap.data().slotsFilled ?? tour.slotsFilled)))
+          : tour.slotsFilled;
+        const currentTotal = liveTourSnap?.exists()
+          ? Number(liveTourSnap.data().slotsTotal ?? tour.slotsTotal)
+          : tour.slotsTotal;
+        const nextFilled = currentFilled + 1;
+        const shouldAutoClose = isGroupMatch
+          ? nextFilled >= GROUP_MATCH_MAX_SLOTS || nextFilled >= currentTotal
+          : nextFilled >= currentTotal;
+
+        const joinId = sanitizeId(`join_${user.uid.slice(0, 12)}_${Date.now()}`);
+        const batch = writeBatch(db);
+
+        batch.update(doc(db, 'players', user.uid), {
+          ...(usedMain > 0 ? {coins: increment(-usedMain)} : {}),
+          ...(usedBonus > 0 ? {bonusCoins: increment(-usedBonus)} : {}),
+          xp: increment(25),
+          joinsCount: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.update(doc(db, 'tournaments', tour.id), {
+          slotsFilled: increment(1),
+          ...(shouldAutoClose ? {status: 'closed'} : {}),
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.set(participantRef, {
+          teamKey,
+          tourId: tour.id,
+          playerUid: user.uid,
+          ign: cleanPlayerName,
+          teamName: cleanTeamName,
+          ...(isGroupMatch ? {groupNumber: selectedGroup} : {}),
+          playerInGameUid: cleanPlayerUid,
+          ...(isDuoMode && cleanPartnerName ? {partnerName: cleanPartnerName} : {}),
+          createdAt: serverTimestamp(),
+        });
+
+        if (groupLockRef) {
+          batch.set(groupLockRef, {
+            groupNumber: selectedGroup,
+            tourId: tour.id,
+            playerUid: user.uid,
+            teamKey,
+            teamName: cleanTeamName,
+            ign: cleanPlayerName,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        const joinPayload: Record<string, unknown> = {
           id: joinId,
           playerUid: user.uid,
           num: user.num,
           playerName: cleanPlayerName,
           playerInGameUid: cleanPlayerUid,
+          teamName: cleanTeamName,
+          teamKey,
+          ...(isGroupMatch ? {groupNumber: selectedGroup} : {}),
           ...(isDuoMode
             ? {
                 partnerName: cleanPartnerName,
@@ -827,302 +1192,392 @@ export function useArenaStore() {
           roomId: tour.roomId,
           roomPass: tour.roomPass,
           settled: false,
-          createdAt: 'Just now',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         };
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `joins/${joinId}`);
-      }
+
+        batch.set(doc(db, 'joins', joinId), joinPayload);
+
+        try {
+          await batch.commit();
+          notify(
+            isGroupMatch
+              ? shouldAutoClose
+                ? `Group ${selectedGroup} confirmed for "${cleanTeamName}"! All 12 Groups full — match auto-closed!`
+                : `Group ${selectedGroup} confirmed for IGL ${cleanPlayerName} ("${cleanTeamName}")! +25 XP earned.`
+              : `Participated in ${tour.name} as "${cleanTeamName}"! +25 XP earned.`,
+            'success',
+          );
+          return {
+            id: joinId,
+            playerUid: user.uid,
+            num: user.num,
+            playerName: cleanPlayerName,
+            playerInGameUid: cleanPlayerUid,
+            teamName: cleanTeamName,
+            teamKey,
+            ...(isGroupMatch ? {groupNumber: selectedGroup} : {}),
+            ...(isDuoMode
+              ? {
+                  partnerName: cleanPartnerName,
+                  partnerInGameUid: cleanPartnerUid,
+                }
+              : {}),
+            tourId: tour.id,
+            tour: tour.name,
+            type: tour.type,
+            entry: tour.entry,
+            prize: tour.prize,
+            time: tour.time,
+            roomId: tour.roomId,
+            roomPass: tour.roomPass,
+            settled: false,
+            createdAt: 'Just now',
+          };
+        } catch (error) {
+          if (isPermissionDeniedError(error)) {
+            notify(
+              isGroupMatch
+                ? `Group ${selectedGroup} ya Team "${cleanTeamName}" pehle hi register ho chuki hai, ya 12 Groups full/closed ho gaye hain.`
+                : `Team "${cleanTeamName}" is match mein pehle hi registered hai ya match full/closed ho gaya hai.`,
+              'error',
+            );
+            return null;
+          }
+          handleFirestoreError(error, OperationType.WRITE, `joins/${joinId}`);
+          return null;
+        }
+      });
     },
-    [firebaseUser, joins, notify, tours, user],
+    [firebaseUser, joins, notify, runWithLock, tours, user],
   );
 
   const claimAdReward = useCallback(async () => {
     if (!user) return;
-    const today = new Date().toISOString().slice(0, 10);
-    const todayClaims = user.adClaimsDate === today ? user.adClaimsToday : 0;
-    if (todayClaims >= DAILY_AD_LIMIT) {
-      notify(
-        `Aaj ki ${DAILY_AD_LIMIT} video rewards ki limit poori ho gayi hai. Kal dobara try karein.`,
-        'warning',
-      );
-      return;
-    }
-    const nextClaims = todayClaims + 1;
-    try {
-      await updateDoc(doc(db, 'players', user.uid), {
-        bonusCoins: increment(1),
-        xp: increment(5),
-        adClaimsCount: increment(1),
-        adClaimsDate: today,
-        adClaimsToday: nextClaims,
-        updatedAt: serverTimestamp(),
-      });
-      notify(
-        `Ad reward (${nextClaims}/${DAILY_AD_LIMIT} aaj): +1 Bonus Token & +5 XP.`,
-        'success',
-      );
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
+    await runWithLock('claim-ad', async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const todayClaims = user.adClaimsDate === today ? user.adClaimsToday : 0;
+      if (todayClaims >= DAILY_AD_LIMIT) {
         notify(
           `Aaj ki ${DAILY_AD_LIMIT} video rewards ki limit poori ho gayi hai. Kal dobara try karein.`,
           'warning',
         );
         return;
       }
-      handleFirestoreError(error, OperationType.UPDATE, `players/${user.uid}`);
-    }
-  }, [notify, user]);
-
-  const applyWheelResult = useCallback(
-    async (segment: WheelSegment) => {
-      if (!user) return;
-      const today = new Date().toISOString().slice(0, 10);
-      const todaySpins = user.lastSpinDate === today ? user.spinsToday : 0;
-      if (todaySpins >= DAILY_SPIN_LIMIT) {
-        notify('Aaj ka Lucky Spin pehle hi istemal ho chuka hai. Kal dobara spin karein.', 'warning');
-        return;
-      }
+      const nextClaims = todayClaims + 1;
       try {
         await updateDoc(doc(db, 'players', user.uid), {
-          bonusCoins: increment(segment.coins),
-          xp: increment(segment.xp),
-          lastSpinDate: today,
-          spinsToday: 1,
+          bonusCoins: increment(1),
+          xp: increment(5),
+          adClaimsCount: increment(1),
+          adClaimsDate: today,
+          adClaimsToday: nextClaims,
           updatedAt: serverTimestamp(),
         });
         notify(
-          segment.coins > 0
-            ? `Lucky Spin: +${segment.coins} Bonus Tokens & +${segment.xp} XP!`
-            : `Lucky Spin: ${segment.label} (+${segment.xp} XP).`,
-          segment.coins > 0 ? 'success' : 'info',
+          `Ad reward (${nextClaims}/${DAILY_AD_LIMIT} aaj): +1 Bonus Token & +5 XP.`,
+          'success',
         );
       } catch (error) {
         if (isPermissionDeniedError(error)) {
-          notify('Aaj ka Lucky Spin pehle hi istemal ho chuka hai. Kal dobara spin karein.', 'warning');
+          notify(
+            `Aaj ki ${DAILY_AD_LIMIT} video rewards ki limit poori ho gayi hai. Kal dobara try karein.`,
+            'warning',
+          );
           return;
         }
         handleFirestoreError(error, OperationType.UPDATE, `players/${user.uid}`);
       }
+    });
+  }, [notify, runWithLock, user]);
+
+  const applyWheelResult = useCallback(
+    async (segment: WheelSegment) => {
+      if (!user) return;
+      await runWithLock('spin', async () => {
+        const today = new Date().toISOString().slice(0, 10);
+        const todaySpins = user.lastSpinDate === today ? user.spinsToday : 0;
+        if (todaySpins >= DAILY_SPIN_LIMIT) {
+          notify('Aaj ka Lucky Spin pehle hi istemal ho chuka hai. Kal dobara spin karein.', 'warning');
+          return;
+        }
+        try {
+          await updateDoc(doc(db, 'players', user.uid), {
+            bonusCoins: increment(segment.coins),
+            xp: increment(segment.xp),
+            lastSpinDate: today,
+            spinsToday: 1,
+            updatedAt: serverTimestamp(),
+          });
+          notify(
+            segment.coins > 0
+              ? `Lucky Spin: +${segment.coins} Bonus Tokens & +${segment.xp} XP!`
+              : `Lucky Spin: ${segment.label} (+${segment.xp} XP).`,
+            segment.coins > 0 ? 'success' : 'info',
+          );
+        } catch (error) {
+          if (isPermissionDeniedError(error)) {
+            notify('Aaj ka Lucky Spin pehle hi istemal ho chuka hai. Kal dobara spin karein.', 'warning');
+            return;
+          }
+          handleFirestoreError(error, OperationType.UPDATE, `players/${user.uid}`);
+        }
+      });
     },
-    [notify, user],
+    [notify, runWithLock, user],
   );
 
   const claimDailyStreak = useCallback(async () => {
     if (!user) return false;
-    const today = new Date().toISOString().slice(0, 10);
-    if (user.lastStreakDate === today) {
-      notify('Today’s daily streak reward is already claimed.', 'info');
-      return false;
-    }
-    try {
-      await updateDoc(doc(db, 'players', user.uid), {
-        bonusCoins: increment(1),
-        xp: increment(10),
-        streakDays: increment(1),
-        lastStreakDate: today,
-        updatedAt: serverTimestamp(),
-      });
-      notify(`Daily streak: +1 Bonus Token & +10 XP.`, 'success');
-      return true;
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        notify('Daily streak abhi claim nahi ho saka. Dobara koshish karein.', 'warning');
+    const res = await runWithLock('streak', async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      if (user.lastStreakDate === today) {
+        notify('Today’s daily streak reward is already claimed.', 'info');
         return false;
       }
-      handleFirestoreError(error, OperationType.UPDATE, `players/${user.uid}`);
-    }
-  }, [notify, user]);
+      try {
+        await updateDoc(doc(db, 'players', user.uid), {
+          bonusCoins: increment(1),
+          xp: increment(10),
+          streakDays: increment(1),
+          lastStreakDate: today,
+          updatedAt: serverTimestamp(),
+        });
+        notify(`Daily streak: +1 Bonus Token & +10 XP.`, 'success');
+        return true;
+      } catch (error) {
+        if (isPermissionDeniedError(error)) {
+          notify('Daily streak abhi claim nahi ho saka. Dobara koshish karein.', 'warning');
+          return false;
+        }
+        handleFirestoreError(error, OperationType.UPDATE, `players/${user.uid}`);
+        return false;
+      }
+    });
+    return Boolean(res);
+  }, [notify, runWithLock, user]);
 
   const claimWeeklyTask = useCallback(
     async (taskId: string) => {
       if (!user) return;
-      if (user.claimedTasks.includes(taskId)) {
-        notify('Task reward already claimed.', 'info');
-        return;
-      }
-      const task = WEEKLY_TASKS.find((t) => t.id === taskId);
-      if (!task) return;
-
-      const userJoinsCount = joins.filter((j) => j.playerUid === user.uid).length;
-      const effectiveJoins = Math.max(user.joinsCount, userJoinsCount);
-      let completed = false;
-      if (task.type === 'joins') completed = user.joinsCount >= task.target || effectiveJoins >= task.target;
-      if (task.type === 'streak_wins') completed = user.wins >= task.target;
-      if (task.type === 'leaderboard') completed = user.wins >= task.target;
-      if (task.type === 'refer') completed = user.referralsCount >= task.target;
-
-      if (!completed) {
-        notify(
-          `Task abhi complete nahi hua! Pehle "${task.title}" poora karein.`,
-          'warning',
-        );
-        return;
-      }
-
-      try {
-        await updateDoc(doc(db, 'players', user.uid), {
-          bonusCoins: increment(task.coinReward),
-          xp: increment(task.xpReward),
-          claimedTasks: arrayUnion(taskId),
-          updatedAt: serverTimestamp(),
-        });
-        notify(
-          `${task.title} claimed: +${task.coinReward} Bonus Tokens & +${task.xpReward} XP.`,
-          'success',
-        );
-      } catch (err) {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as {code?: unknown}).code)
-            : '';
-        if (code.includes('permission-denied')) {
-          notify('Pehle task requirement complete karein.', 'warning');
+      await runWithLock(`task:${taskId}`, async () => {
+        if (user.claimedTasks.includes(taskId)) {
+          notify('Task reward already claimed.', 'info');
           return;
         }
-        handleFirestoreError(err, OperationType.UPDATE, `players/${user.uid}`);
-      }
+        const task = WEEKLY_TASKS.find((t) => t.id === taskId);
+        if (!task) return;
+
+        const userJoinsCount = joins.filter((j) => j.playerUid === user.uid).length;
+        const effectiveJoins = Math.max(user.joinsCount, userJoinsCount);
+        let completed = false;
+        if (task.type === 'joins') completed = user.joinsCount >= task.target || effectiveJoins >= task.target;
+        if (task.type === 'streak_wins') completed = user.wins >= task.target;
+        if (task.type === 'leaderboard') completed = user.wins >= task.target;
+        if (task.type === 'refer') completed = user.referralsCount >= task.target;
+
+        if (!completed) {
+          notify(
+            `Task abhi complete nahi hua! Pehle "${task.title}" poora karein.`,
+            'warning',
+          );
+          return;
+        }
+
+        try {
+          await updateDoc(doc(db, 'players', user.uid), {
+            bonusCoins: increment(task.coinReward),
+            xp: increment(task.xpReward),
+            claimedTasks: arrayUnion(taskId),
+            updatedAt: serverTimestamp(),
+          });
+          notify(
+            `${task.title} claimed: +${task.coinReward} Bonus Tokens & +${task.xpReward} XP.`,
+            'success',
+          );
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as {code?: unknown}).code)
+              : '';
+          if (code.includes('permission-denied')) {
+            notify('Pehle task requirement complete karein.', 'warning');
+            return;
+          }
+          handleFirestoreError(err, OperationType.UPDATE, `players/${user.uid}`);
+        }
+      });
     },
-    [joins, notify, user],
+    [joins, notify, runWithLock, user],
   );
 
   const submitDeposit = useCallback(
     async (params: {amount: number; fileName: string}) => {
       if (!user) return false;
-      const fileName = params.fileName.trim().slice(0, 120);
-      if (!fileName) {
-        notify('Please attach your payment screenshot.', 'warning');
-        return false;
-      }
-      const depositId = sanitizeId(`dep_${user.uid.slice(0, 10)}_${Date.now()}`);
-      try {
-        await setDoc(doc(db, 'deposits', depositId), {
-          id: depositId,
-          playerUid: user.uid,
-          num: user.num,
-          playerName: user.name,
-          amount: Math.max(10, Math.floor(params.amount)),
-          bonus: 15,
-          fileName,
-          status: 'Pending',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        notify(
-          `Deposit request for ${params.amount} PKR submitted (Pending admin review).`,
-          'success',
-        );
-        return true;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, `deposits/${depositId}`);
-      }
+      const res = await runWithLock('deposit', async () => {
+        const fileName = params.fileName.trim().slice(0, 120);
+        const amount = Number.isFinite(params.amount)
+          ? Math.max(10, Math.floor(params.amount))
+          : 0;
+        if (!amount || amount < 10) {
+          notify('Sahi deposit amount chunein.', 'warning');
+          return false;
+        }
+        if (!fileName) {
+          notify('Please attach your payment screenshot.', 'warning');
+          return false;
+        }
+        const depositId = sanitizeId(`dep_${user.uid.slice(0, 10)}_${Date.now()}`);
+        try {
+          await setDoc(doc(db, 'deposits', depositId), {
+            id: depositId,
+            playerUid: user.uid,
+            num: user.num,
+            playerName: user.name,
+            amount,
+            bonus: 15,
+            fileName,
+            status: 'Pending',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          notify(
+            `Deposit request for ${amount} PKR submitted (Pending admin review).`,
+            'success',
+          );
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, `deposits/${depositId}`);
+          return false;
+        }
+      });
+      return Boolean(res);
     },
-    [notify, user],
+    [notify, runWithLock, user],
   );
 
   const submitWithdraw = useCallback(
     async (params: {targetNumber: string; amount: number}) => {
       if (!user) return false;
-      const targetNumber = params.targetNumber.replace(/\s+/g, '').trim().slice(0, 25);
-      const amount = Math.floor(params.amount);
+      const res = await runWithLock('withdraw', async () => {
+        const targetNumber = params.targetNumber.replace(/\s+/g, '').trim().slice(0, 25);
+        const amount = Number.isFinite(params.amount) ? Math.floor(params.amount) : 0;
 
-      if (!targetNumber || targetNumber.length < 10) {
-        notify('Enter a valid JazzCash or Easypaisa number.', 'warning');
-        return false;
-      }
-      if (!amount || amount < 50) {
-        notify('Minimum withdrawal amount is Rs 50.', 'warning');
-        return false;
-      }
-      if (amount > user.pkr) {
-        notify(
-          `Insufficient PKR winnings (Rs ${user.pkr} available).`,
-          'warning',
-        );
-        return false;
-      }
+        if (!targetNumber || targetNumber.length < 10) {
+          notify('Enter a valid JazzCash or Easypaisa number.', 'warning');
+          return false;
+        }
+        if (!amount || amount < 50) {
+          notify('Minimum withdrawal amount is Rs 50.', 'warning');
+          return false;
+        }
 
-      const wdId = sanitizeId(`wd_${user.uid.slice(0, 10)}_${Date.now()}`);
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'players', user.uid), {
-        pkr: increment(-amount),
-        updatedAt: serverTimestamp(),
+        const serverSnap = await getDocFromServer(doc(db, 'players', user.uid)).catch(() => null);
+        const livePkr = serverSnap?.exists()
+          ? Math.max(0, Math.floor(Number(serverSnap.data().pkr ?? 0)))
+          : user.pkr;
+        if (amount > livePkr) {
+          notify(
+            `Insufficient PKR winnings (Rs ${livePkr} available).`,
+            'warning',
+          );
+          return false;
+        }
+
+        const wdId = sanitizeId(`wd_${user.uid.slice(0, 10)}_${Date.now()}`);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'players', user.uid), {
+          pkr: increment(-amount),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'withdrawals', wdId), {
+          id: wdId,
+          playerUid: user.uid,
+          num: user.num,
+          playerName: user.name,
+          targetNumber,
+          amount,
+          status: 'Pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        try {
+          await batch.commit();
+          notify(`Withdrawal request for Rs ${amount} submitted.`, 'success');
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `withdrawals/${wdId}`);
+          return false;
+        }
       });
-      batch.set(doc(db, 'withdrawals', wdId), {
-        id: wdId,
-        playerUid: user.uid,
-        num: user.num,
-        playerName: user.name,
-        targetNumber,
-        amount,
-        status: 'Pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      try {
-        await batch.commit();
-        notify(`Withdrawal request for Rs ${amount} submitted.`, 'success');
-        return true;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `withdrawals/${wdId}`);
-      }
+      return Boolean(res);
     },
-    [notify, user],
+    [notify, runWithLock, user],
   );
 
   const sendCoins = useCallback(
     async (params: {recipient: string; amount: number}) => {
       if (!user) return false;
-      const recipient = params.recipient.trim().slice(0, 120);
-      const amount = Math.floor(params.amount);
+      const res = await runWithLock('send-coins', async () => {
+        const recipient = params.recipient.trim().slice(0, 120);
+        const amount = Number.isFinite(params.amount) ? Math.floor(params.amount) : 0;
 
-      if (!recipient) {
-        notify('Enter your friend’s mobile number or Gmail.', 'warning');
-        return false;
-      }
-      if (recipient === user.num || recipient.toLowerCase() === user.gmail.toLowerCase()) {
-        notify('You cannot transfer Coins to your own account.', 'warning');
-        return false;
-      }
-      if (!amount || amount < 1) {
-        notify('Enter at least 1 Coin to send.', 'warning');
-        return false;
-      }
-      if (amount > user.coins) {
-        notify(
-          `Sirf Top-Up Tokens (${user.coins} available) send ho sakte hain — Bonus Tokens withdraw/transfer nahi hote.`,
-          'warning',
-        );
-        return false;
-      }
+        if (!recipient) {
+          notify('Enter your friend’s mobile number or Gmail.', 'warning');
+          return false;
+        }
+        if (recipient === user.num || recipient.toLowerCase() === user.gmail.toLowerCase()) {
+          notify('You cannot transfer Coins to your own account.', 'warning');
+          return false;
+        }
+        if (!amount || amount < 1) {
+          notify('Enter at least 1 Coin to send.', 'warning');
+          return false;
+        }
 
-      const txId = sanitizeId(`tx_${user.uid.slice(0, 10)}_${Date.now()}`);
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'players', user.uid), {
-        coins: increment(-amount),
-        updatedAt: serverTimestamp(),
+        const serverSnap = await getDocFromServer(doc(db, 'players', user.uid)).catch(() => null);
+        const liveCoins = serverSnap?.exists()
+          ? Math.max(0, Math.floor(Number(serverSnap.data().coins ?? 0)))
+          : user.coins;
+        if (amount > liveCoins) {
+          notify(
+            `Sirf Top-Up Tokens (${liveCoins} available) send ho sakte hain — Bonus Tokens withdraw/transfer nahi hote.`,
+            'warning',
+          );
+          return false;
+        }
+
+        const txId = sanitizeId(`tx_${user.uid.slice(0, 10)}_${Date.now()}`);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'players', user.uid), {
+          coins: increment(-amount),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'transfers', txId), {
+          id: txId,
+          fromUid: user.uid,
+          fromNum: user.num,
+          fromName: user.name,
+          to: recipient,
+          amount,
+          status: 'Pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        try {
+          await batch.commit();
+          notify(`Transfer request for ${amount} Tokens submitted to Owner queue.`, 'success');
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `transfers/${txId}`);
+          return false;
+        }
       });
-      batch.set(doc(db, 'transfers', txId), {
-        id: txId,
-        fromUid: user.uid,
-        fromNum: user.num,
-        fromName: user.name,
-        to: recipient,
-        amount,
-        status: 'Pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      try {
-        await batch.commit();
-        notify(`Transfer request for ${amount} Tokens submitted to Owner queue.`, 'success');
-        return true;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `transfers/${txId}`);
-      }
+      return Boolean(res);
     },
-    [notify, user],
+    [notify, runWithLock, user],
   );
 
   const saveProfile = useCallback(
@@ -1243,6 +1698,7 @@ export function useArenaStore() {
           ? Math.floor(params.startAtMs)
           : Date.now() + 3600 * 1000;
 
+      const isGroupMatch = isGroupMatchType(params.type);
       const isBrLike = params.type === 'BR' || params.type === 'BR Duo';
       const brFields = isBrLike
         ? {
@@ -1254,10 +1710,17 @@ export function useArenaStore() {
               .slice(0, 20)
               .map((n) => Math.max(0, Math.floor(Number.isFinite(n) ? n : 0))),
           }
-        : {};
+        : isGroupMatch
+          ? {
+              positionPrizes: (params.positionPrizes || [])
+                .slice(0, GROUP_MATCH_MAX_SLOTS)
+                .map((n) => Math.max(0, Math.floor(Number.isFinite(n) ? n : 0))),
+            }
+          : {};
 
-      const defaultSlots =
-        params.type === 'BR'
+      const defaultSlots = isGroupMatch
+        ? GROUP_MATCH_MAX_SLOTS
+        : params.type === 'BR'
           ? 48
           : params.type === 'BR Duo'
             ? 24
@@ -1360,256 +1823,699 @@ export function useArenaStore() {
   );
 
   const adminDeleteTournament = useCallback(
-    async (tourId: string) => {
-      if (!isAdmin) return;
+    async (tourId: string, options?: {force?: boolean}) => {
+      if (!isAdmin) return false;
+      const forceDelete = Boolean(options?.force && isOwner);
       try {
-        await deleteDoc(doc(db, 'tournaments', tourId));
-        notify('Tournament deleted.', 'info');
+        const docsById = new Map<string, {settled: boolean; entry: number}>();
+        let lastJoinDoc: import('firebase/firestore').QueryDocumentSnapshot | undefined;
+        while (true) {
+          const joinsQuery = lastJoinDoc
+            ? query(
+                collection(db, 'joins'),
+                where('tourId', '==', tourId),
+                startAfter(lastJoinDoc),
+                limit(200),
+              )
+            : query(collection(db, 'joins'), where('tourId', '==', tourId), limit(200));
+          const snap = await getDocs(joinsQuery);
+          snap.docs.forEach((docSnap) => {
+            const d = docSnap.data();
+            docsById.set(docSnap.id, {
+              settled: Boolean(d.settled),
+              entry: Math.max(0, Math.floor(Number(d.entry ?? 0))),
+            });
+          });
+          if (snap.docs.length < 200) break;
+          lastJoinDoc = snap.docs[snap.docs.length - 1];
+        }
+
+        joins
+          .filter((j) => j.tourId === tourId)
+          .forEach((j) => {
+            if (!docsById.has(j.id)) {
+              docsById.set(j.id, {settled: Boolean(j.settled), entry: j.entry});
+            }
+          });
+
+        const hasUnsettledPaidJoins = Array.from(docsById.values()).some(
+          (j) => !j.settled && j.entry > 0,
+        );
+        if (hasUnsettledPaidJoins && !forceDelete) {
+          notify(
+            'Is match ke paid players abhi unsettled hain — "Cancel & Refund" ya Owner Force Delete chunein.',
+            'warning',
+          );
+          return false;
+        }
+
+        const participantRefs: import('firebase/firestore').DocumentReference[] = [];
+        try {
+          let lastPartDoc: import('firebase/firestore').QueryDocumentSnapshot | undefined;
+          while (true) {
+            const partQuery = lastPartDoc
+              ? query(
+                  collection(db, 'tournaments', tourId, 'participants'),
+                  startAfter(lastPartDoc),
+                  limit(200),
+                )
+              : query(collection(db, 'tournaments', tourId, 'participants'), limit(200));
+            const partSnap = await getDocs(partQuery);
+            partSnap.docs.forEach((pDoc) => participantRefs.push(pDoc.ref));
+            if (partSnap.docs.length < 200) break;
+            lastPartDoc = partSnap.docs[partSnap.docs.length - 1];
+          }
+        } catch {
+          // Proceed even if subcollection list fails or is already empty
+        }
+
+        const groupRefs: import('firebase/firestore').DocumentReference[] = [];
+        try {
+          const groupSnap = await getDocs(
+            query(collection(db, 'tournaments', tourId, 'groups'), limit(50)),
+          );
+          groupSnap.docs.forEach((gDoc) => groupRefs.push(gDoc.ref));
+        } catch {
+          // Proceed even if groups subcollection is empty
+        }
+
+        const deleteRefs: import('firebase/firestore').DocumentReference[] = [];
+        docsById.forEach((_, jId) => {
+          deleteRefs.push(doc(db, 'joins', jId));
+        });
+        participantRefs.forEach((ref) => deleteRefs.push(ref));
+        groupRefs.forEach((ref) => deleteRefs.push(ref));
+        deleteRefs.push(doc(db, 'tournaments', tourId));
+
+        for (let i = 0; i < deleteRefs.length; i += 400) {
+          const chunk = deleteRefs.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((ref) => batch.delete(ref));
+          await batch.commit();
+        }
+
+        setToursRaw((prev) => prev.filter((t) => t.id !== tourId));
+        setJoins((prev) => prev.filter((j) => j.tourId !== tourId));
+        notify(
+          forceDelete && hasUnsettledPaidJoins
+            ? 'Match aur uski saari history permanently delete ho gayi.'
+            : 'Match clear aur uski saari history remove ho gayi.',
+          'success',
+        );
+        return true;
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `tournaments/${tourId}`);
+        notify('Match delete karne mein masla aaya — dubara try karein.', 'error');
+        return false;
       }
     },
-    [isAdmin, notify],
+    [isAdmin, isOwner, joins, notify],
+  );
+
+  const adminCancelTournament = useCallback(
+    async (tourId: string) => {
+      if (!isAdmin) return false;
+      const res = await runWithLock(`cancel-tour:${tourId}`, async () => {
+        try {
+          const joinMap = new Map<
+            string,
+            {playerUid: string; entry: number; settled: boolean}
+          >();
+          let lastJoinDoc: import('firebase/firestore').QueryDocumentSnapshot | undefined;
+          while (true) {
+            const joinsQuery = lastJoinDoc
+              ? query(
+                  collection(db, 'joins'),
+                  where('tourId', '==', tourId),
+                  startAfter(lastJoinDoc),
+                  limit(200),
+                )
+              : query(collection(db, 'joins'), where('tourId', '==', tourId), limit(200));
+            const snap = await getDocs(joinsQuery);
+            snap.docs.forEach((docSnap) => {
+              const d = docSnap.data();
+              joinMap.set(docSnap.id, {
+                playerUid: String(d.playerUid || ''),
+                entry: Math.max(0, Math.floor(Number(d.entry ?? 0))),
+                settled: Boolean(d.settled),
+              });
+            });
+            if (snap.docs.length < 200) break;
+            lastJoinDoc = snap.docs[snap.docs.length - 1];
+          }
+
+          joins
+            .filter((j) => j.tourId === tourId)
+            .forEach((j) => {
+              if (!joinMap.has(j.id)) {
+                joinMap.set(j.id, {
+                  playerUid: j.playerUid,
+                  entry: Math.max(0, Math.floor(j.entry)),
+                  settled: Boolean(j.settled),
+                });
+              }
+            });
+
+          if (!isOwner) {
+            const selfUnsettled = Array.from(joinMap.values()).some(
+              (j) => !j.settled && j.entry > 0 && j.playerUid === uid,
+            );
+            if (selfUnsettled) {
+              notify(
+                'Is match mein aap khud joined hain — token refund ke liye Owner se cancel karwayein.',
+                'warning',
+              );
+              return false;
+            }
+          }
+
+          const refundByPlayer = new Map<string, number>();
+          let totalRefunded = 0;
+          let refundedPlayersCount = 0;
+          joinMap.forEach((j) => {
+            if (!j.settled && j.entry > 0 && j.playerUid) {
+              refundByPlayer.set(
+                j.playerUid,
+                (refundByPlayer.get(j.playerUid) ?? 0) + j.entry,
+              );
+              totalRefunded += j.entry;
+              refundedPlayersCount += 1;
+            }
+          });
+
+          const participantRefs: import('firebase/firestore').DocumentReference[] = [];
+          try {
+            let lastPartDoc: import('firebase/firestore').QueryDocumentSnapshot | undefined;
+            while (true) {
+              const partQuery = lastPartDoc
+                ? query(
+                    collection(db, 'tournaments', tourId, 'participants'),
+                    startAfter(lastPartDoc),
+                    limit(200),
+                  )
+                : query(collection(db, 'tournaments', tourId, 'participants'), limit(200));
+              const partSnap = await getDocs(partQuery);
+              partSnap.docs.forEach((pDoc) => participantRefs.push(pDoc.ref));
+              if (partSnap.docs.length < 200) break;
+              lastPartDoc = partSnap.docs[partSnap.docs.length - 1];
+            }
+          } catch {
+            // Proceed even if subcollection list fails or is already empty
+          }
+
+          const groupRefs: import('firebase/firestore').DocumentReference[] = [];
+          try {
+            const groupSnap = await getDocs(
+              query(collection(db, 'tournaments', tourId, 'groups'), limit(50)),
+            );
+            groupSnap.docs.forEach((gDoc) => groupRefs.push(gDoc.ref));
+          } catch {
+            // Proceed even if groups subcollection is empty
+          }
+
+          const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+          refundByPlayer.forEach((amount, playerUid) => {
+            ops.push((b) =>
+              b.update(doc(db, 'players', playerUid), {
+                coins: increment(amount),
+                updatedAt: serverTimestamp(),
+              }),
+            );
+          });
+          joinMap.forEach((_, jId) => {
+            ops.push((b) => b.delete(doc(db, 'joins', jId)));
+          });
+          participantRefs.forEach((ref) => {
+            ops.push((b) => b.delete(ref));
+          });
+          groupRefs.forEach((ref) => {
+            ops.push((b) => b.delete(ref));
+          });
+          ops.push((b) => b.delete(doc(db, 'tournaments', tourId)));
+
+          for (let i = 0; i < ops.length; i += 400) {
+            const batch = writeBatch(db);
+            ops.slice(i, i + 400).forEach((apply) => apply(batch));
+            await batch.commit();
+          }
+
+          setToursRaw((prev) => prev.filter((t) => t.id !== tourId));
+          setJoins((prev) => prev.filter((j) => j.tourId !== tourId));
+
+          notify(
+            refundedPlayersCount > 0
+              ? `Match cancel & history clear: ${refundedPlayersCount} entries ko ${totalRefunded} Tokens wapas kar diye gaye.`
+              : 'Match cancel aur uski saari history clear ho gayi.',
+            'success',
+          );
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `tournaments/${tourId}`);
+          notify('Match cancel karne mein masla aaya — dubara try karein.', 'error');
+          return false;
+        }
+      });
+      return Boolean(res);
+    },
+    [isAdmin, isOwner, joins, notify, runWithLock, uid],
   );
 
   const adminApproveDeposit = useCallback(
     async (depositId: string) => {
       if (!isOwner) return;
-      const target = deps.find((d) => d.id === depositId);
-      if (!target || target.status !== 'Pending') return;
+      await runWithLock(`dep-ok:${depositId}`, async () => {
+        const target = deps.find((d) => d.id === depositId);
+        if (!target || target.status !== 'Pending') return;
 
-      const totalCoins = target.amount + (target.bonus || 15);
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'deposits', depositId), {
-        status: 'Approved',
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'players', target.playerUid), {
-        coins: increment(totalCoins),
-        updatedAt: serverTimestamp(),
-      });
+        const totalCoins = target.amount + (target.bonus || 15);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'deposits', depositId), {
+          status: 'Approved',
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'players', target.playerUid), {
+          coins: increment(totalCoins),
+          updatedAt: serverTimestamp(),
+        });
 
-      try {
-        await batch.commit();
-        notify(`Approved: +${totalCoins} Tokens credited to ${target.playerName}.`, 'success');
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `deposits/${depositId}`);
-      }
+        try {
+          await batch.commit();
+          notify(`Approved: +${totalCoins} Tokens credited to ${target.playerName}.`, 'success');
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `deposits/${depositId}`);
+        }
+      });
     },
-    [deps, isOwner, notify],
+    [deps, isOwner, notify, runWithLock],
   );
 
   const adminRejectDeposit = useCallback(
     async (depositId: string) => {
       if (!isOwner) return;
-      const target = deps.find((d) => d.id === depositId);
-      if (!target || target.status !== 'Pending') return;
+      await runWithLock(`dep-no:${depositId}`, async () => {
+        const target = deps.find((d) => d.id === depositId);
+        if (!target || target.status !== 'Pending') return;
 
-      try {
-        await updateDoc(doc(db, 'deposits', depositId), {
-          status: 'Rejected',
-          updatedAt: serverTimestamp(),
-        });
-        notify('Deposit request rejected.', 'warning');
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `deposits/${depositId}`);
-      }
+        try {
+          await updateDoc(doc(db, 'deposits', depositId), {
+            status: 'Rejected',
+            updatedAt: serverTimestamp(),
+          });
+          notify('Deposit request rejected.', 'warning');
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `deposits/${depositId}`);
+        }
+      });
     },
-    [deps, isOwner, notify],
+    [deps, isOwner, notify, runWithLock],
   );
 
   const adminApproveWithdraw = useCallback(
     async (withdrawId: string) => {
       if (!isOwner) return;
-      const target = wds.find((w) => w.id === withdrawId);
-      if (!target || target.status !== 'Pending') return;
+      await runWithLock(`wd-ok:${withdrawId}`, async () => {
+        const target = wds.find((w) => w.id === withdrawId);
+        if (!target || target.status !== 'Pending') return;
 
-      try {
-        await updateDoc(doc(db, 'withdrawals', withdrawId), {
-          status: 'Approved',
-          updatedAt: serverTimestamp(),
-        });
-        notify(`Withdrawal Rs ${target.amount} approved.`, 'success');
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `withdrawals/${withdrawId}`);
-      }
+        try {
+          await updateDoc(doc(db, 'withdrawals', withdrawId), {
+            status: 'Approved',
+            updatedAt: serverTimestamp(),
+          });
+          notify(`Withdrawal Rs ${target.amount} approved.`, 'success');
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `withdrawals/${withdrawId}`);
+        }
+      });
     },
-    [isOwner, notify, wds],
+    [isOwner, notify, runWithLock, wds],
   );
 
   const adminRejectWithdraw = useCallback(
     async (withdrawId: string) => {
       if (!isOwner) return;
-      const target = wds.find((w) => w.id === withdrawId);
-      if (!target || target.status !== 'Pending') return;
+      await runWithLock(`wd-no:${withdrawId}`, async () => {
+        const target = wds.find((w) => w.id === withdrawId);
+        if (!target || target.status !== 'Pending') return;
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'withdrawals', withdrawId), {
-        status: 'Rejected',
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'players', target.playerUid), {
-        pkr: increment(target.amount),
-        updatedAt: serverTimestamp(),
-      });
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'withdrawals', withdrawId), {
+          status: 'Rejected',
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'players', target.playerUid), {
+          pkr: increment(target.amount),
+          updatedAt: serverTimestamp(),
+        });
 
-      try {
-        await batch.commit();
-        notify(`Withdrawal rejected & Rs ${target.amount} refunded.`, 'warning');
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `withdrawals/${withdrawId}`);
-      }
+        try {
+          await batch.commit();
+          notify(`Withdrawal rejected & Rs ${target.amount} refunded.`, 'warning');
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `withdrawals/${withdrawId}`);
+        }
+      });
     },
-    [isOwner, notify, wds],
+    [isOwner, notify, runWithLock, wds],
   );
 
   const buildMatchResultsArray = useCallback(
     (
       tourId: string,
-      override?: {joinId: string; pkrWon: number; tokensSent: number},
+      overrides?: Array<{joinId: string; pkrWon: number; tokensSent: number; rank?: number}>,
     ): MatchResultEntry[] => {
+      const matchedTour = toursRaw.find((t) => t.id === tourId);
+      const existingRankMap = new Map<string, number>();
+      (matchedTour?.results || []).forEach((r) => {
+        if (r.joinId && typeof r.rank === 'number' && r.rank > 0) {
+          existingRankMap.set(r.joinId, Math.floor(r.rank));
+        }
+      });
+
+      const overrideMap = new Map<
+        string,
+        {pkrWon: number; tokensSent: number; rank?: number}
+      >();
+      (overrides || []).forEach((ov) => {
+        overrideMap.set(ov.joinId, ov);
+      });
+
       const matchJoins = joins.filter((j) => j.tourId === tourId).slice(0, 100);
-      const entries = matchJoins.map((j) => {
-        const isOverridden = override && override.joinId === j.id;
-        const pkrWon = isOverridden
-          ? override.pkrWon
+      const entries: MatchResultEntry[] = matchJoins.map((j) => {
+        const ov = overrideMap.get(j.id);
+        const pkrWon = ov
+          ? Math.max(0, Math.floor(ov.pkrWon))
           : j.settled
             ? Math.max(0, Math.floor(j.payoutAmount ?? 0))
             : 0;
-        const tokensSent = isOverridden
-          ? override.tokensSent
+        const tokensSent = ov
+          ? Math.max(0, Math.floor(ov.tokensSent))
           : j.settled
             ? Math.max(0, Math.floor(j.payoutTokens ?? 0))
             : 0;
+        const rawRank =
+          ov && ov.rank !== undefined ? ov.rank : existingRankMap.get(j.id);
+        const rank =
+          typeof rawRank === 'number' && Number.isFinite(rawRank) && rawRank > 0
+            ? Math.floor(rawRank)
+            : undefined;
         const won = pkrWon > 0 || tokensSent > 0;
         return {
           joinId: j.id,
           playerName: j.playerName || 'Player',
           playerInGameUid: j.playerInGameUid || '',
+          ...(j.teamName ? {teamName: j.teamName} : {}),
+          ...(j.groupNumber ? {groupNumber: j.groupNumber} : {}),
           ...(j.partnerName ? {partnerName: j.partnerName} : {}),
           ...(j.partnerInGameUid ? {partnerInGameUid: j.partnerInGameUid} : {}),
+          ...(rank !== undefined ? {rank} : {}),
           pkrWon,
           tokensSent,
           won,
         };
       });
+
       return entries.sort((a, b) => {
         if (a.won !== b.won) return a.won ? -1 : 1;
+        const aRank = a.rank ?? 9999;
+        const bRank = b.rank ?? 9999;
+        if (aRank !== bRank) return aRank - bRank;
         return b.pkrWon + b.tokensSent - (a.pkrWon + a.tokensSent);
       });
     },
-    [joins],
+    [joins, toursRaw],
   );
 
   const adminSettleJoinWin = useCallback(
-    async (joinId: string, customPkr?: number, customTokens?: number) => {
+    async (
+      joinId: string,
+      customPkr?: number,
+      customTokens?: number,
+      rank?: number,
+    ) => {
       if (!isAdmin) return;
-      const target = joins.find((j) => j.id === joinId);
-      if (!target || target.settled) return;
+      await runWithLock(`settle:${joinId}`, async () => {
+        const target = joins.find((j) => j.id === joinId);
+        if (!target || target.settled) return;
 
-      if (!isOwner && target.playerUid === uid) {
-        notify(
-          'Security: Admin apni khud ki ID par PKR ya Tokens send nahi kar sakta.',
-          'error',
-        );
-        return;
-      }
+        if (!isOwner && target.playerUid === uid) {
+          notify(
+            'Security: Admin apni khud ki ID par PKR ya Tokens send nahi kar sakta.',
+            'error',
+          );
+          return;
+        }
 
-      const matchedTour = toursRaw.find((t) => t.id === target.tourId);
-      if (
-        matchedTour &&
-        (matchedTour.status || 'open') === 'open' &&
-        matchedTour.slotsFilled < matchedTour.slotsTotal
-      ) {
-        notify(
-          'Pehle match ki Registration Close karein ya Players Full hone dein, phir Result settle karein.',
-          'warning',
-        );
-        return;
-      }
+        const matchedTour = toursRaw.find((t) => t.id === target.tourId);
+        const awardPkr = Math.max(0, Math.floor(customPkr ?? 0));
+        const awardTokens = Math.max(0, Math.floor(customTokens ?? 0));
+        const cleanRank =
+          typeof rank === 'number' && Number.isFinite(rank) && rank > 0
+            ? Math.floor(rank)
+            : undefined;
 
-      const awardPkr = Math.max(0, Math.floor(customPkr ?? 0));
-      const awardTokens = Math.max(0, Math.floor(customTokens ?? 0));
+        if (matchedTour) {
+          const alreadyAwarded = joins
+            .filter(
+              (j) => j.tourId === target.tourId && j.settled && j.id !== joinId,
+            )
+            .reduce(
+              (sum, j) => sum + (j.payoutAmount ?? 0) + (j.payoutTokens ?? 0),
+              0,
+            );
+          const remainingBudget = Math.max(0, matchedTour.prize - alreadyAwarded);
+          if (awardPkr + awardTokens > remainingBudget) {
+            notify(
+              `Match Prize Limit: Baaki sirf Rs ${remainingBudget} (PKR + Tokens) bacha hai — match prize (Rs ${matchedTour.prize}) se zyada send nahi ho sakta.`,
+              'error',
+            );
+            return;
+          }
+        }
 
-      if (
-        !isOwner &&
-        matchedTour &&
-        (awardPkr > matchedTour.prize ||
-          awardTokens > matchedTour.prize ||
-          awardPkr + awardTokens > matchedTour.prize)
-      ) {
-        notify(
-          `Admin Prize Pool limit (Rs ${matchedTour.prize}) se zyada PKR ya Tokens send nahi kar sakta.`,
-          'error',
-        );
-        return;
-      }
+        const isWinner = awardPkr > 0 || awardTokens > 0;
 
-      const isWinner = awardPkr > 0 || awardTokens > 0;
-
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'joins', joinId), {
-        settled: true,
-        payoutAmount: awardPkr,
-        payoutTokens: awardTokens,
-        updatedAt: serverTimestamp(),
-      });
-
-      if (isWinner) {
-        batch.update(doc(db, 'players', target.playerUid), {
-          ...(awardPkr > 0 ? {pkr: increment(awardPkr)} : {}),
-          ...(awardTokens > 0 ? {coins: increment(awardTokens)} : {}),
-          xp: increment(40),
-          wins: increment(1),
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'joins', joinId), {
+          settled: true,
+          payoutAmount: awardPkr,
+          payoutTokens: awardTokens,
           updatedAt: serverTimestamp(),
         });
-      }
 
-      if (matchedTour) {
-        const nextResults = buildMatchResultsArray(target.tourId, {
-          joinId,
-          pkrWon: awardPkr,
-          tokensSent: awardTokens,
-        });
-        batch.update(doc(db, 'tournaments', target.tourId), {
+        if (isWinner) {
+          batch.update(doc(db, 'players', target.playerUid), {
+            ...(awardPkr > 0 ? {pkr: increment(awardPkr)} : {}),
+            ...(awardTokens > 0 ? {coins: increment(awardTokens)} : {}),
+            xp: increment(40),
+            wins: increment(1),
+            updatedAt: serverTimestamp(),
+          });
+          const lbSnap = await getDoc(doc(db, 'leaderboard', target.playerUid));
+          if (lbSnap.exists()) {
+            batch.update(doc(db, 'leaderboard', target.playerUid), {
+              wins: increment(1),
+              xp: increment(40),
+              ...(awardPkr > 0 ? {pkrWon: increment(awardPkr)} : {}),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(doc(db, 'leaderboard', target.playerUid), {
+              uid: target.playerUid,
+              name: (target.playerName || 'Player').slice(0, 60),
+              pic: DEFAULT_AVATAR_URL,
+              team: '',
+              wins: 1,
+              xp: 40,
+              pkrWon: awardPkr,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        if (matchedTour) {
+          const nextResults = buildMatchResultsArray(target.tourId, [
+            {
+              joinId,
+              pkrWon: awardPkr,
+              tokensSent: awardTokens,
+              rank: cleanRank,
+            },
+          ]);
+          batch.update(doc(db, 'tournaments', target.tourId), {
+            results: nextResults,
+            resultsPublished: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        try {
+          await batch.commit();
+          if (isWinner) {
+            const parts: string[] = [];
+            if (awardPkr > 0) parts.push(`Rs ${awardPkr} PKR`);
+            if (awardTokens > 0) parts.push(`${awardTokens} Tokens`);
+            const rankPrefix = cleanRank ? `#${cleanRank} ` : '';
+            notify(
+              `${rankPrefix}Winner settled: +${parts.join(' & ')} sent to ${target.playerName}!`,
+              'success',
+            );
+          } else {
+            notify(`${target.playerName} ko 0 (No Win) mark kar diya gaya.`, 'info');
+          }
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `joins/${joinId}`);
+        }
+      });
+    },
+    [buildMatchResultsArray, isAdmin, isOwner, joins, notify, runWithLock, toursRaw, uid],
+  );
+
+  const adminSettleMatchBatch = useCallback(
+    async (
+      tourId: string,
+      rows: Array<{joinId: string; pkrWon: number; tokensSent: number; rank?: number}>,
+    ) => {
+      if (!isAdmin) return false;
+      const res = await runWithLock(`settle-batch:${tourId}`, async () => {
+        const matchedTour = toursRaw.find((t) => t.id === tourId);
+        if (!matchedTour) return false;
+
+        const unsettledMap = new Map(
+          joins
+            .filter((j) => j.tourId === tourId && !j.settled)
+            .map((j) => [j.id, j]),
+        );
+        const validRows = rows.filter((r) => unsettledMap.has(r.joinId));
+        if (validRows.length === 0) {
+          const nextResults = buildMatchResultsArray(tourId);
+          await updateDoc(doc(db, 'tournaments', tourId), {
+            results: nextResults,
+            resultsPublished: true,
+            updatedAt: serverTimestamp(),
+          });
+          notify(`Match Result update ho gaya (${nextResults.length} players)!`, 'success');
+          return true;
+        }
+
+        for (const row of validRows) {
+          const target = unsettledMap.get(row.joinId)!;
+          if (!isOwner && target.playerUid === uid && (row.pkrWon > 0 || row.tokensSent > 0)) {
+            notify(
+              'Security: Admin apni khud ki ID par PKR ya Tokens send nahi kar sakta.',
+              'error',
+            );
+            return false;
+          }
+        }
+
+        const alreadyAwarded = joins
+          .filter((j) => j.tourId === tourId && j.settled)
+          .reduce((sum, j) => sum + (j.payoutAmount ?? 0) + (j.payoutTokens ?? 0), 0);
+        const batchTotal = validRows.reduce(
+          (sum, r) =>
+            sum + Math.max(0, Math.floor(r.pkrWon)) + Math.max(0, Math.floor(r.tokensSent)),
+          0,
+        );
+        const remainingBudget = Math.max(0, matchedTour.prize - alreadyAwarded);
+        if (batchTotal > remainingBudget) {
+          notify(
+            `Match Prize Limit: Baaki sirf Rs ${remainingBudget} bacha hai — total Rs ${batchTotal} zyada hai.`,
+            'error',
+          );
+          return false;
+        }
+
+        const batch = writeBatch(db);
+        const playerAgg = new Map<
+          string,
+          {pkr: number; coins: number; wins: number; name: string}
+        >();
+
+        for (const row of validRows) {
+          const target = unsettledMap.get(row.joinId)!;
+          const pkr = Math.max(0, Math.floor(row.pkrWon));
+          const tok = Math.max(0, Math.floor(row.tokensSent));
+          batch.update(doc(db, 'joins', row.joinId), {
+            settled: true,
+            payoutAmount: pkr,
+            payoutTokens: tok,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (pkr > 0 || tok > 0) {
+            const prev = playerAgg.get(target.playerUid) || {
+              pkr: 0,
+              coins: 0,
+              wins: 0,
+              name: target.playerName || 'Player',
+            };
+            playerAgg.set(target.playerUid, {
+              pkr: prev.pkr + pkr,
+              coins: prev.coins + tok,
+              wins: isOwner ? prev.wins + 1 : 1,
+              name: prev.name,
+            });
+          }
+        }
+
+        for (const [playerUid, agg] of playerAgg.entries()) {
+          batch.update(doc(db, 'players', playerUid), {
+            ...(agg.pkr > 0 ? {pkr: increment(agg.pkr)} : {}),
+            ...(agg.coins > 0 ? {coins: increment(agg.coins)} : {}),
+            xp: increment(40),
+            wins: increment(agg.wins),
+            updatedAt: serverTimestamp(),
+          });
+          const lbSnap = await getDoc(doc(db, 'leaderboard', playerUid));
+          if (lbSnap.exists()) {
+            batch.update(doc(db, 'leaderboard', playerUid), {
+              wins: increment(agg.wins),
+              xp: increment(40),
+              ...(agg.pkr > 0 ? {pkrWon: increment(agg.pkr)} : {}),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(doc(db, 'leaderboard', playerUid), {
+              uid: playerUid,
+              name: agg.name.slice(0, 60),
+              pic: DEFAULT_AVATAR_URL,
+              team: '',
+              wins: agg.wins,
+              xp: 40,
+              pkrWon: agg.pkr,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        const nextResults = buildMatchResultsArray(tourId, validRows);
+        batch.update(doc(db, 'tournaments', tourId), {
           results: nextResults,
           resultsPublished: true,
           updatedAt: serverTimestamp(),
         });
-      }
 
-      try {
-        await batch.commit();
-        if (isWinner) {
-          const parts: string[] = [];
-          if (awardPkr > 0) parts.push(`Rs ${awardPkr} PKR`);
-          if (awardTokens > 0) parts.push(`${awardTokens} Tokens`);
-          notify(`Winner settled: +${parts.join(' & ')} sent to ${target.playerName}!`, 'success');
-        } else {
-          notify(`${target.playerName} ko 0 (No Win) mark kar diya gaya.`, 'info');
+        try {
+          await batch.commit();
+          notify(
+            `Match Results save aur publish ho gaye (${nextResults.length} players settled)!`,
+            'success',
+          );
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `tournaments/${tourId}`);
+          return false;
         }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `joins/${joinId}`);
-      }
+      });
+      return Boolean(res);
     },
-    [buildMatchResultsArray, isAdmin, isOwner, joins, notify, toursRaw, uid],
+    [buildMatchResultsArray, isAdmin, isOwner, joins, notify, runWithLock, toursRaw, uid],
   );
 
   const adminPublishMatchResults = useCallback(
     async (tourId: string) => {
       if (!isAdmin) return false;
-      const matchedTour = toursRaw.find((t) => t.id === tourId);
-      if (
-        matchedTour &&
-        (matchedTour.status || 'open') === 'open' &&
-        matchedTour.slotsFilled < matchedTour.slotsTotal
-      ) {
-        notify(
-          'Pehle Registration Close karein ya Players Full hone dein, phir Results publish karein.',
-          'warning',
-        );
-        return false;
-      }
       const nextResults = buildMatchResultsArray(tourId);
       try {
         await updateDoc(doc(db, 'tournaments', tourId), {
@@ -1626,7 +2532,7 @@ export function useArenaStore() {
         handleFirestoreError(error, OperationType.UPDATE, `tournaments/${tourId}`);
       }
     },
-    [buildMatchResultsArray, isAdmin, notify, toursRaw],
+    [buildMatchResultsArray, isAdmin, notify],
   );
 
   const verifySecondAdminPasscode = useCallback(
@@ -1641,7 +2547,7 @@ export function useArenaStore() {
       }
       const cleanPasscode = rawPasscode.trim().slice(0, 20);
       if (cleanPasscode.length < 4) {
-        notify('Sahi Second Admin password darj karein (82600).', 'warning');
+        notify('Sahi Second Admin password darj karein.', 'warning');
         return false;
       }
 
@@ -1708,115 +2614,434 @@ export function useArenaStore() {
     [isOwner, notify],
   );
 
+  const ownerUpdateSiteSettings = useCallback(
+    async (next: SiteSettings) => {
+      if (!isOwner) return false;
+      const cleanLabel = next.jazzcashLabel.trim().slice(0, 60) || 'JazzCash / Easypaisa';
+      const payload = {
+        jazzcashNumber: next.jazzcashNumber.trim().slice(0, 25),
+        jazzcashLabel: cleanLabel,
+        easypaisaNumber: next.easypaisaNumber.trim().slice(0, 25),
+        whatsappPrimary: next.whatsappPrimary.trim().slice(0, 25),
+        whatsappPrimaryLabel: next.whatsappPrimaryLabel.trim().slice(0, 40) || 'Owner Support',
+        whatsappSecondary: next.whatsappSecondary.trim().slice(0, 25),
+        whatsappSecondaryLabel: next.whatsappSecondaryLabel.trim().slice(0, 40) || 'Admin 2 Support',
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, 'settings', 'siteContact'), payload);
+        notify('Numbers live update ho gaye — ab poori app par foran show honge!', 'success');
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'settings/siteContact');
+        return false;
+      }
+    },
+    [isOwner, notify],
+  );
+
   const ownerAdjustPlayerCoins = useCallback(
     async (playerUid: string, deltaCoins: number) => {
       if (!isOwner) return false;
-      const delta = Math.trunc(deltaCoins);
-      if (!Number.isFinite(delta) || delta === 0) {
-        notify('Coins ki sahi quantity likhein.', 'warning');
-        return false;
-      }
+      const res = await runWithLock(`adj-coins:${playerUid}`, async () => {
+        const delta = Math.trunc(deltaCoins);
+        if (!Number.isFinite(delta) || delta === 0) {
+          notify('Coins ki sahi quantity likhein.', 'warning');
+          return false;
+        }
 
-      const target = allPlayers.find((p) => p.uid === playerUid);
-      let currentCoins = target?.coins;
-      let targetName = target?.name || 'Player';
-
-      if (currentCoins === undefined) {
-        const snap = await getDoc(doc(db, 'players', playerUid));
+        const snap = await getDocFromServer(doc(db, 'players', playerUid));
         if (!snap.exists()) {
           notify('Player record nahi mila.', 'warning');
           return false;
         }
-        currentCoins = Number(snap.data().coins ?? 0);
-        targetName = String(snap.data().name || 'Player');
-      }
+        const currentCoins = Number(snap.data().coins ?? 0);
+        const targetName = String(snap.data().name || 'Player');
+        const nextCoins = Math.max(0, Math.min(10000000, currentCoins + delta));
+        try {
+          await updateDoc(doc(db, 'players', playerUid), {
+            coins: nextCoins,
+            updatedAt: serverTimestamp(),
+          });
+          notify(
+            delta > 0
+              ? `+${delta} Coins ${targetName} ki ID mein daal diye gaye (New: ${nextCoins}).`
+              : `${targetName} ki ID se Coins update ho gaye (New: ${nextCoins}).`,
+            'success',
+          );
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `players/${playerUid}`);
+          return false;
+        }
+      });
+      return Boolean(res);
+    },
+    [isOwner, notify, runWithLock],
+  );
 
-      const nextCoins = Math.max(0, Math.min(10000000, currentCoins + delta));
-      try {
-        await updateDoc(doc(db, 'players', playerUid), {
-          coins: nextCoins,
+  const ownerZeroPlayerTokens = useCallback(
+    async (playerUid: string) => {
+      if (!isOwner) return false;
+      const res = await runWithLock(`zero:${playerUid}`, async () => {
+        try {
+          await updateDoc(doc(db, 'players', playerUid), {
+            coins: 0,
+            bonusCoins: 0,
+            updatedAt: serverTimestamp(),
+          });
+          notify('Player ke sabhi Tokens (0 Top-Up · 0 Bonus) clear kar diye gaye.', 'info');
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `players/${playerUid}`);
+          return false;
+        }
+      });
+      return Boolean(res);
+    },
+    [isOwner, notify, runWithLock],
+  );
+
+  const ownerResetPlayerStats = useCallback(
+    async (playerUid: string) => {
+      if (!isOwner) return false;
+      const res = await runWithLock(`reset-stats:${playerUid}`, async () => {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'players', playerUid), {
+          wins: 0,
+          pkr: 0,
+          xp: 0,
           updatedAt: serverTimestamp(),
         });
+        batch.delete(doc(db, 'leaderboard', playerUid));
+        try {
+          await batch.commit();
+          notify(
+            'Player ke PKR / Wins reset ho gaye aur Leaderboard se bhi hata diya gaya!',
+            'success',
+          );
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `players/${playerUid}`);
+          return false;
+        }
+      });
+      return Boolean(res);
+    },
+    [isOwner, notify, runWithLock],
+  );
+
+  const ownerRemoveFromLeaderboard = useCallback(
+    async (playerUid: string) => {
+      if (!isOwner) return false;
+      const res = await runWithLock(`rm-lb:${playerUid}`, async () => {
+        try {
+          const batch = writeBatch(db);
+          batch.delete(doc(db, 'leaderboard', playerUid));
+          const existsInPlayers = allPlayers.some((p) => p.uid === playerUid);
+          if (existsInPlayers) {
+            batch.update(doc(db, 'players', playerUid), {
+              wins: 0,
+              pkr: 0,
+              xp: 0,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+          notify('Player Leaderboard se hata diya gaya aur test PKR/Wins clear ho gaye.', 'success');
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.DELETE, `leaderboard/${playerUid}`);
+          return false;
+        }
+      });
+      return Boolean(res);
+    },
+    [allPlayers, isOwner, notify, runWithLock],
+  );
+
+  const ownerZeroAllPlayersTokens = useCallback(async () => {
+    if (!isOwner) return false;
+    const res = await runWithLock('zero-all-tokens', async () => {
+      try {
+        const snap = await getDocs(query(collection(db, 'players'), limit(500)));
+        const docsToZero = snap.docs.filter((docSnap) => {
+          const d = docSnap.data();
+          return Number(d.coins ?? 0) > 0 || Number(d.bonusCoins ?? 0) > 0;
+        });
+        if (docsToZero.length === 0) {
+          notify('Sabhi players ke tokens pehle hi 0 hain.', 'info');
+          return true;
+        }
+        for (let i = 0; i < docsToZero.length; i += 400) {
+          const chunk = docsToZero.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((docSnap) => {
+            batch.update(doc(db, 'players', docSnap.id), {
+              coins: 0,
+              bonusCoins: 0,
+              updatedAt: serverTimestamp(),
+            });
+          });
+          await batch.commit();
+        }
         notify(
-          delta > 0
-            ? `+${delta} Coins ${targetName} ki ID mein daal diye gaye (New: ${nextCoins}).`
-            : `${targetName} ki ID se Coins update ho gaye (New: ${nextCoins}).`,
+          `Sabhi ${docsToZero.length} players ke Top-Up aur Bonus Tokens 0 kar diye gaye!`,
           'success',
         );
         return true;
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `players/${playerUid}`);
+        handleFirestoreError(error, OperationType.WRITE, 'players');
+        return false;
       }
-    },
-    [allPlayers, isOwner, notify],
-  );
+    });
+    return Boolean(res);
+  }, [isOwner, notify, runWithLock]);
+
+  const ownerClearEntireLeaderboard = useCallback(async () => {
+    if (!isOwner) return false;
+    const res = await runWithLock('clear-entire-leaderboard', async () => {
+      try {
+        const [lbSnap, winnersSnap] = await Promise.all([
+          getDocs(query(collection(db, 'leaderboard'), limit(500))),
+          getDocs(query(collection(db, 'players'), where('wins', '>', 0), limit(500))),
+        ]);
+
+        const ops: Array<{kind: 'delLb' | 'resetWin'; id: string}> = [];
+        lbSnap.docs.forEach((d) => ops.push({kind: 'delLb', id: d.id}));
+        winnersSnap.docs.forEach((d) => ops.push({kind: 'resetWin', id: d.id}));
+
+        if (ops.length === 0) {
+          notify('Leaderboard pehle hi bilkul fresh (0 players) hai.', 'info');
+          return true;
+        }
+
+        for (let i = 0; i < ops.length; i += 400) {
+          const chunk = ops.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((op) => {
+            if (op.kind === 'delLb') {
+              batch.delete(doc(db, 'leaderboard', op.id));
+            } else {
+              batch.update(doc(db, 'players', op.id), {
+                wins: 0,
+                xp: 0,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          });
+          await batch.commit();
+        }
+        lastLeaderboardSyncKeyRef.current = '';
+        notify(
+          `Leaderboard shuru se fresh reset ho gaya (${lbSnap.docs.length} purane entries nikal diye gaye)!`,
+          'success',
+        );
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, 'leaderboard');
+        return false;
+      }
+    });
+    return Boolean(res);
+  }, [isOwner, notify, runWithLock]);
 
   const adminProcessTransfer = useCallback(
     async (transferId: string, action: 'Completed' | 'Rejected') => {
       if (!isOwner) return;
-      const target = transfers.find((t) => t.id === transferId);
-      if (!target || target.status !== 'Pending') return;
+      await runWithLock(`tx:${transferId}`, async () => {
+        const target = transfers.find((t) => t.id === transferId);
+        if (!target || target.status !== 'Pending') return;
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'transfers', transferId), {
-        status: action,
-        updatedAt: serverTimestamp(),
-      });
-
-      if (action === 'Rejected') {
-        batch.update(doc(db, 'players', target.fromUid), {
-          coins: increment(target.amount),
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'transfers', transferId), {
+          status: action,
           updatedAt: serverTimestamp(),
         });
-      } else {
-        let recipientUid =
-          allPlayers.find(
-            (p) =>
-              p.num === target.to ||
-              p.gmail.toLowerCase() === target.to.toLowerCase(),
-          )?.uid || '';
 
-        if (!recipientUid) {
-          const byNum = await getDocs(
-            query(collection(db, 'players'), where('num', '==', target.to), limit(1)),
-          );
-          let recipientDoc = byNum.docs[0];
-          if (!recipientDoc) {
-            const byGmail = await getDocs(
-              query(
-                collection(db, 'players'),
-                where('gmail', '==', target.to.toLowerCase()),
-                limit(1),
-              ),
+        if (action === 'Rejected') {
+          batch.update(doc(db, 'players', target.fromUid), {
+            coins: increment(target.amount),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          let recipientUid =
+            allPlayers.find(
+              (p) =>
+                p.num === target.to ||
+                p.gmail.toLowerCase() === target.to.toLowerCase(),
+            )?.uid || '';
+
+          if (!recipientUid) {
+            const byNum = await getDocs(
+              query(collection(db, 'players'), where('num', '==', target.to), limit(1)),
             );
-            recipientDoc = byGmail.docs[0];
+            let recipientDoc = byNum.docs[0];
+            if (!recipientDoc) {
+              const byGmail = await getDocs(
+                query(
+                  collection(db, 'players'),
+                  where('gmail', '==', target.to.toLowerCase()),
+                  limit(1),
+                ),
+              );
+              recipientDoc = byGmail.docs[0];
+            }
+            recipientUid = recipientDoc?.id || '';
           }
-          recipientUid = recipientDoc?.id || '';
+
+          if (!recipientUid) {
+            notify(`Recipient "${target.to}" not found in cloud players.`, 'warning');
+            return;
+          }
+          batch.update(doc(db, 'players', recipientUid), {
+            coins: increment(target.amount),
+            updatedAt: serverTimestamp(),
+          });
         }
 
-        if (!recipientUid) {
-          notify(`Recipient "${target.to}" not found in cloud players.`, 'warning');
-          return;
+        try {
+          await batch.commit();
+          notify(
+            action === 'Completed'
+              ? `Transfer completed: ${target.amount} Coins sent to ${target.to}.`
+              : `Transfer rejected & ${target.amount} Coins refunded.`,
+            action === 'Completed' ? 'success' : 'info',
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `transfers/${transferId}`);
         }
-        batch.update(doc(db, 'players', recipientUid), {
-          coins: increment(target.amount),
+      });
+    },
+    [allPlayers, isOwner, notify, runWithLock, transfers],
+  );
+
+  const createNeedPlayerPost = useCallback(
+    async (params: {
+      role: PlayerRole;
+      mode: SquadPostMode;
+      playersNeeded: number;
+      inGameUid: string;
+      squadName?: string;
+      whatsapp?: string;
+      note?: string;
+    }) => {
+      if (!user || !uid) {
+        notify('Post lagane ke liye pehle login karein.', 'warning');
+        return false;
+      }
+      const cleanUid = params.inGameUid.trim().slice(0, 60);
+      if (!cleanUid) {
+        notify('Apni In-Game UID darj karein.', 'warning');
+        return false;
+      }
+      const res = await runWithLock('create-need-player', async () => {
+        const id = sanitizeId(`np_${uid.slice(0, 12)}_${Date.now()}`);
+        const cleanPlayersNeeded = Math.min(4, Math.max(1, Math.floor(params.playersNeeded || 1)));
+        const cleanWhatsapp = (params.whatsapp || '').replace(/[^0-9+]/g, '').slice(0, 25);
+        const cleanNote = (params.note || '').trim().slice(0, 200);
+        const cleanSquad = (params.squadName || user.team || '').trim().slice(0, 60);
+        try {
+          await setDoc(doc(db, 'needPlayers', id), {
+            id,
+            authorUid: uid,
+            authorName: user.name.trim().slice(0, 60) || 'Player',
+            inGameUid: cleanUid,
+            squadName: cleanSquad,
+            role: params.role,
+            mode: params.mode,
+            playersNeeded: cleanPlayersNeeded,
+            whatsapp: cleanWhatsapp,
+            note: cleanNote,
+            status: 'Open',
+            interestedCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          notify(`${params.role} ki request live ho gayi!`, 'success');
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, `needPlayers/${id}`);
+          notify('Request post nahi ho saki. Dobara koshish karein.', 'error');
+          return false;
+        }
+      });
+      return Boolean(res);
+    },
+    [notify, runWithLock, uid, user],
+  );
+
+  const toggleNeedPlayerStatus = useCallback(
+    async (postId: string, nextStatus: 'Open' | 'Filled') => {
+      if (!uid) return false;
+      const res = await runWithLock(`np-status:${postId}`, async () => {
+        try {
+          await updateDoc(doc(db, 'needPlayers', postId), {
+            status: nextStatus,
+            updatedAt: serverTimestamp(),
+          });
+          notify(
+            nextStatus === 'Filled'
+              ? 'Request ko Filled mark kar diya gaya.'
+              : 'Request dobara Open kar di gayi.',
+            'info',
+          );
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `needPlayers/${postId}`);
+          notify('Status update nahi ho saka.', 'error');
+          return false;
+        }
+      });
+      return Boolean(res);
+    },
+    [notify, runWithLock, uid],
+  );
+
+  const deleteNeedPlayerPost = useCallback(
+    async (postId: string) => {
+      if (!uid) return false;
+      const res = await runWithLock(`np-delete:${postId}`, async () => {
+        try {
+          await deleteDoc(doc(db, 'needPlayers', postId));
+          notify('Need Player post delete ho gayi.', 'info');
+          return true;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.DELETE, `needPlayers/${postId}`);
+          notify('Post delete nahi ho saki.', 'error');
+          return false;
+        }
+      });
+      return Boolean(res);
+    },
+    [notify, runWithLock, uid],
+  );
+
+  const markNeedPlayerInterested = useCallback(
+    async (postId: string) => {
+      if (!uid) return false;
+      const storageKey = `battle_arena_np_ready_${uid}`;
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        const list: string[] = raw ? JSON.parse(raw) : [];
+        if (list.includes(postId)) {
+          notify('Aap pehle hi is squad ko Ready signal bhej chuke hain.', 'info');
+          return false;
+        }
+        await updateDoc(doc(db, 'needPlayers', postId), {
+          interestedCount: increment(1),
           updatedAt: serverTimestamp(),
         });
-      }
-
-      try {
-        await batch.commit();
-        notify(
-          action === 'Completed'
-            ? `Transfer completed: ${target.amount} Coins sent to ${target.to}.`
-            : `Transfer rejected & ${target.amount} Coins refunded.`,
-          action === 'Completed' ? 'success' : 'info',
-        );
+        window.localStorage.setItem(storageKey, JSON.stringify([...list, postId].slice(-100)));
+        notify('Squad captain ko aapka Ready signal mil gaya!', 'success');
+        return true;
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, `transfers/${transferId}`);
+        handleFirestoreError(error, OperationType.UPDATE, `needPlayers/${postId}`);
+        notify('Signal nahi bheja ja saka.', 'error');
+        return false;
       }
     },
-    [allPlayers, isOwner, notify, transfers],
+    [notify, uid],
   );
 
   return {
@@ -1829,13 +3054,16 @@ export function useArenaStore() {
     isSecondAdminDoc,
     isSecondAdminSessionActive,
     secondAdminBlocked,
+    siteSettings,
     user,
     allPlayers,
     tours,
     deps,
     wds,
     transfers,
-    joins,
+    joins: visibleJoins,
+    leaderboard,
+    needPlayers,
     toast,
     dismissToast: () => setToast(null),
     notify,
@@ -1843,6 +3071,10 @@ export function useArenaStore() {
     completeOnboarding,
     logout,
     joinTournament,
+    createNeedPlayerPost,
+    toggleNeedPlayerStatus,
+    deleteNeedPlayerPost,
+    markNeedPlayerInterested,
     claimAdReward,
     applyWheelResult,
     claimDailyStreak,
@@ -1854,17 +3086,25 @@ export function useArenaStore() {
     updateAvatar,
     verifySecondAdminPasscode,
     ownerSetSecondAdminBlocked,
+    ownerUpdateSiteSettings,
     ownerAdjustPlayerCoins,
+    ownerZeroPlayerTokens,
+    ownerZeroAllPlayersTokens,
+    ownerResetPlayerStats,
+    ownerRemoveFromLeaderboard,
+    ownerClearEntireLeaderboard,
     adminSeedStarterTournaments,
     adminAddTournament,
     adminUpdateTournamentRoom,
     adminSetTournamentStatus,
     adminDeleteTournament,
+    adminCancelTournament,
     adminApproveDeposit,
     adminRejectDeposit,
     adminApproveWithdraw,
     adminRejectWithdraw,
     adminSettleJoinWin,
+    adminSettleMatchBatch,
     adminPublishMatchResults,
     adminProcessTransfer,
   };

@@ -1,6 +1,6 @@
 {
-  "name": "Battle Arena PK - Omega",
-  "description": "Mobile esports tournament arena, rewards hub, and coin wallet for Battle Royale, Clash Squad, and Lone Wolf players.",
+  "name": "Zero E-Sports Official",
+  "description": "Zero E-Sports Official — Mobile esports tournament arena for Free Fire BR, BR Duo, League Room, Scrim, Clash Squad, and Lone Wolf players with 3 Matches Free and PKR rewards.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

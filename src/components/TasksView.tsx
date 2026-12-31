@@ -1,17 +1,14 @@
 import React, {useMemo, useRef, useState} from 'react';
 import {
-  Bot,
   Check,
   Copy,
   Flame,
   Gift,
   Lock,
-  PlayCircle,
   Share2,
   Sparkles,
 } from 'lucide-react';
 import {
-  DAILY_AD_LIMIT,
   DAILY_SPIN_LIMIT,
   WEEKLY_TASKS,
   WHEEL_SEGMENTS,
@@ -21,12 +18,10 @@ import type {JoinedTournament, UserAccount, WheelSegment} from '../types';
 interface TasksViewProps {
   user: UserAccount;
   joins: JoinedTournament[];
-  onClaimAd: () => Promise<void> | void;
   onSpinResult: (segment: WheelSegment) => Promise<void> | void;
   onClaimStreak: () => Promise<boolean> | boolean;
   onClaimWeeklyTask: (taskId: string) => Promise<void> | void;
   onShareReferral: (code: string) => void;
-  onOpenAiHelp: () => void;
 }
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
@@ -63,14 +58,11 @@ function describeSlice(cx: number, cy: number, r: number, startAngle: number, en
 export const TasksView: React.FC<TasksViewProps> = ({
   user,
   joins,
-  onClaimAd,
   onSpinResult,
   onClaimStreak,
   onClaimWeeklyTask,
   onShareReferral,
-  onOpenAiHelp,
 }) => {
-  const [adLoading, setAdLoading] = useState(false);
   const [spinning, setSpinning] = useState(false);
   const [wheelAngle, setWheelAngle] = useState(0);
   const [lastSpinLabel, setLastSpinLabel] = useState('');
@@ -78,25 +70,14 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
   const today = new Date().toISOString().slice(0, 10);
   const streakClaimedToday = user.lastStreakDate === today;
-  const adClaimsToday = user.adClaimsDate === today ? user.adClaimsToday : 0;
-  const adRemainingToday = Math.max(0, DAILY_AD_LIMIT - adClaimsToday);
   const spinsToday = user.lastSpinDate === today ? user.spinsToday : 0;
   const spinUsedToday = spinsToday >= DAILY_SPIN_LIMIT;
-  const referralCode = `OMEGA${(user.num.slice(-4) || user.uid.slice(-4)).toUpperCase()}`;
+  const referralCode = `ZERO${(user.num.slice(-4) || user.uid.slice(-4)).toUpperCase()}`;
 
   const userJoinsCount = useMemo(
     () => joins.filter((j) => j.playerUid === user.uid).length,
     [joins, user.uid],
   );
-
-  const handleWatchAd = () => {
-    if (adLoading || adRemainingToday <= 0) return;
-    setAdLoading(true);
-    window.setTimeout(() => {
-      setAdLoading(false);
-      void onClaimAd();
-    }, 1200);
-  };
 
   const handleSpin = () => {
     if (spinning || spinUsedToday || spinLockRef.current) return;
@@ -131,85 +112,46 @@ export const TasksView: React.FC<TasksViewProps> = ({
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 arena-enter">
       {/* Bonus Tokens Rule Banner */}
-      <section className="rounded-2xl border border-amber-500/35 bg-[#161822] p-5">
+      <section className="arena-glow-gold rounded-2xl border border-amber-400/40 bg-[#13151D] p-5">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
               Free Tokens Kaise Milte Hain?
             </p>
             <h1 className="font-display mt-1 text-2xl font-extrabold text-white">
               Free Rewards = Bonus Tokens ({user.bonusCoins} Available)
             </h1>
             <p className="mt-1 text-xs font-semibold leading-relaxed text-zinc-300">
-              Ad (roz 5 baar), Lucky Spin (roz 1 baar), Daily Check-in aur Tasks se free Bonus Tokens milte hain. Yeh sirf Match Entry ke liye hain — withdraw nahi hote.
+              Lucky Spin (roz 1 baar), Daily Check-in aur Weekly Tasks se thode Bonus Tokens milte hain. Yeh sirf Match Entry ke liye hain — withdraw nahi hote.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 self-start sm:self-center">
-            <div className="shrink-0 rounded-xl border border-white/10 bg-[#11131B] px-4 py-2.5 text-right">
-              <span className="block text-[11px] font-bold text-zinc-400">
-                Bonus Balance
-              </span>
-              <span className="font-mono-num text-xl font-extrabold text-amber-300">
-                {user.bonusCoins} Bonus
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenAiHelp}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-4 py-2 text-xs font-extrabold text-white shadow-md shadow-[#FF6B00]/20"
-            >
-              <Bot className="h-4 w-4" />
-              AI Voice Help
-            </button>
+          <div className="shrink-0 rounded-xl border border-amber-400/40 bg-[#191C26] px-4 py-2.5 text-right">
+            <span className="block text-[11px] font-bold text-zinc-300">
+              Bonus Balance
+            </span>
+            <span className="font-mono-num text-xl font-extrabold text-amber-300">
+              {user.bonusCoins} Bonus
+            </span>
           </div>
         </div>
       </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left Column: Watch Ad + Daily Streak + Weekly Tasks */}
+        {/* Left Column: Daily Streak + Weekly Tasks */}
         <div className="space-y-6 lg:col-span-7">
-          {/* Ad Reward (Max 5 per day) */}
-          <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
-            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-              <div>
-                <p className="text-xs font-extrabold text-[#FF7A1A]">
-                  Daily Video Reward · {adClaimsToday}/{DAILY_AD_LIMIT} Used Today
-                </p>
-                <h2 className="font-display mt-1 text-2xl font-extrabold text-white">
-                  Ad Dekhein Aur Bonus Hasil Karein
-                </h2>
-                <p className="mt-1 text-xs font-medium text-zinc-400">
-                  Din mein sirf {DAILY_AD_LIMIT} baar +1 Bonus Token (+5 XP) milta hai ({adRemainingToday} baaqi aaj)
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={adLoading || adRemainingToday <= 0}
-                onClick={handleWatchAd}
-                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-extrabold text-white transition-opacity disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:bg-none disabled:text-zinc-400"
-              >
-                <PlayCircle className="h-4 w-4" />
-                {adLoading
-                  ? 'Claiming Reward...'
-                  : adRemainingToday <= 0
-                    ? 'Daily 5/5 Limit Complete'
-                    : `Watch Ad +1 (${adRemainingToday} Left)`}
-              </button>
-            </div>
-          </section>
 
           {/* Daily Streak */}
-          <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
+          <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-extrabold text-amber-400">Daily Check-In</p>
+                <p className="text-xs font-extrabold text-zinc-300">Daily Check-In</p>
                 <h2 className="font-display mt-1 text-2xl font-extrabold text-white">
                   Daily Streak · {user.streakDays} Din
                 </h2>
               </div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-[#191C26] text-amber-300">
                 <Flame className="h-5 w-5" />
               </div>
             </div>
@@ -250,13 +192,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
           </section>
 
           {/* Weekly Tasks */}
-          <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
+          <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-2xl font-extrabold text-white">
                   Weekly Tasks
                 </h2>
-                <p className="mt-0.5 text-xs font-semibold text-zinc-400">
+                <p className="mt-0.5 text-xs font-semibold text-zinc-300">
                   Target poora hone par hi Bonus Token reward claim hoga
                 </p>
               </div>
@@ -286,15 +228,15 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   >
                     <div>
                       <p className="text-sm font-extrabold text-white">{task.title}</p>
-                      <p className="mt-0.5 text-xs font-medium text-zinc-400">
+                      <p className="mt-0.5 text-xs font-semibold text-zinc-300">
                         {task.description} ·{' '}
-                        <span className="font-mono-num font-bold text-amber-300">
+                        <span className="font-mono-num font-extrabold text-amber-300">
                           +{task.xpReward} XP / +{task.coinReward} Bonus Tokens
                         </span>
                       </p>
-                      <p className="font-mono-num mt-1 text-xs font-bold text-zinc-400">
+                      <p className="font-mono-num mt-1 text-xs font-bold text-zinc-300">
                         Progress:{' '}
-                        <span className={isCompleted ? 'text-emerald-400' : 'text-zinc-200'}>
+                        <span className={isCompleted ? 'text-emerald-400' : 'text-white'}>
                           {progress} / {task.target}
                         </span>
                       </p>
@@ -336,17 +278,17 @@ export const TasksView: React.FC<TasksViewProps> = ({
         {/* Right Column: Lucky Spin Wheel (1 Spin/Day) + Refer & Earn */}
         <div className="space-y-6 lg:col-span-5">
           {/* Lucky Spin */}
-          <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6 text-center">
+          <section className="arena-glow-gold rounded-2xl border border-amber-400/40 bg-[#13151D] p-6 text-center">
             <div className="flex items-center justify-between text-left">
               <div>
-                <p className="text-xs font-extrabold text-[#FF7A1A]">
+                <p className="text-xs font-extrabold text-zinc-300">
                   Daily Bonus Wheel · {spinUsedToday ? '0/1 Left Today' : '1/1 Ready'}
                 </p>
                 <h2 className="font-display mt-1 text-2xl font-extrabold text-white">
                   Lucky Spin
                 </h2>
               </div>
-              <Sparkles className="h-5 w-5 text-amber-400" />
+              <Sparkles className="h-5 w-5 text-amber-300" />
             </div>
 
             <div className="relative mx-auto mt-6 flex h-56 w-56 items-center justify-center">
@@ -421,7 +363,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   Won Bonus: {lastSpinLabel}
                 </p>
               ) : (
-                <p className="text-xs font-medium text-zinc-400">
+                <p className="text-xs font-semibold text-zinc-300">
                   Din mein 1 baar SPIN karein aur instant Bonus Tokens jeetein
                 </p>
               )}
@@ -429,24 +371,24 @@ export const TasksView: React.FC<TasksViewProps> = ({
           </section>
 
           {/* Refer & Earn */}
-          <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
+          <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-extrabold text-[#FF7A1A]">Squad Bonus</p>
+                <p className="text-xs font-extrabold text-amber-300">Squad Bonus</p>
                 <h2 className="font-display mt-1 text-2xl font-extrabold text-white">
                   Refer Karein Aur Kamayein
                 </h2>
               </div>
-              <Gift className="h-5 w-5 text-[#FF7A1A]" />
+              <Gift className="h-5 w-5 text-amber-300" />
             </div>
 
-            <p className="mt-2 text-xs font-medium leading-relaxed text-zinc-400">
+            <p className="mt-2 text-xs font-semibold leading-relaxed text-zinc-300">
               Doston ko invite karein — har verified signup par 3 Bonus Tokens reward hasil karein.
             </p>
 
-            <div className="mt-4 flex items-center justify-between rounded-xl border border-white/10 bg-[#191C26] px-4 py-3.5">
+            <div className="mt-4 flex items-center justify-between rounded-xl border border-white/15 bg-[#191C26] px-4 py-3.5">
               <div>
-                <span className="block text-xs font-semibold text-zinc-400">Apka Code</span>
+                <span className="block text-xs font-bold text-zinc-300">Apka Code</span>
                 <span className="font-mono-num text-xl font-extrabold tracking-widest text-amber-300">
                   {referralCode}
                 </span>
@@ -454,7 +396,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
               <button
                 type="button"
                 onClick={() => onShareReferral(referralCode)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#13151D] px-3 py-2 text-xs font-bold text-white hover:border-[#FF6B00]"
+                className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#13151D] px-3 py-2 text-xs font-extrabold text-white hover:border-[#FF6B00]"
               >
                 <Copy className="h-3.5 w-3.5" />
                 Copy

@@ -1,5 +1,5 @@
 import React, {useMemo, useRef, useState} from 'react';
-import {Bot, Camera, CheckCircle2, LogOut, Save, Trophy} from 'lucide-react';
+import {Camera, CheckCircle2, LogOut, Save, Trophy} from 'lucide-react';
 import {DEFAULT_AVATAR_URL} from '../data/initialData';
 import type {JoinedTournament, Tournament, UserAccount} from '../types';
 import {PWAInstallButton} from './PWAInstallButton';
@@ -18,7 +18,6 @@ interface ProfileViewProps {
   onLogout: () => Promise<void>;
   onOpenRoom: (joined: JoinedTournament) => void;
   onOpenResult: (tournament: Tournament) => void;
-  onOpenAiHelp: () => void;
 }
 
 async function compressAvatarFile(file: File): Promise<string> {
@@ -66,7 +65,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onLogout,
   onOpenRoom,
   onOpenResult,
-  onOpenAiHelp,
 }) => {
   const [name, setName] = useState(user.name);
   const [num, setNum] = useState(user.num);
@@ -117,16 +115,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 arena-enter">
       {/* Left Column: Player Card + Stats + XP */}
       <div className="space-y-6 lg:col-span-5">
-        <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6 text-center">
+        <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6 text-center">
           <div className="relative mx-auto inline-block">
             <img
               src={user.pic || DEFAULT_AVATAR_URL}
               alt={`${user.name} player avatar`}
               referrerPolicy="no-referrer"
-              className="h-28 w-28 rounded-full border-2 border-[#FF6B00] object-cover shadow-lg"
+              className="arena-glow-gold h-28 w-28 rounded-full border-2 border-amber-400 object-cover"
             />
             <button
               type="button"
@@ -154,7 +152,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-[#191C26] px-4 py-1.5 text-xs font-extrabold text-white transition-colors hover:border-[#FF6B00] disabled:opacity-60"
             >
-              <Camera className="h-3.5 w-3.5 text-[#FF7A1A]" />
+              <Camera className="h-3.5 w-3.5 text-amber-300" />
               {uploadingDp ? 'Updating DP...' : 'Change DP'}
             </button>
           </div>
@@ -166,7 +164,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <CheckCircle2 className="h-3.5 w-3.5" />
             Verified Cloud Player
           </p>
-          <p className="mt-2 text-xs font-medium text-zinc-400">
+          <p className="mt-2 text-xs font-semibold text-zinc-300">
             {totalTournaments === 0
               ? 'New Arena Player · Matches khel kar apna record banayein'
               : `${totalTournaments} Matches Played · ${totalWins} Jeete`}
@@ -174,42 +172,42 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <div className="mt-5 grid grid-cols-2 gap-3 text-left">
             <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-              <span className="block text-xs font-semibold text-zinc-400">Win Rate</span>
+              <span className="block text-xs font-bold text-zinc-300">Win Rate</span>
               <span className="font-mono-num mt-1 block text-lg font-extrabold text-white">
                 {winRate}%
               </span>
-              <span className="mt-0.5 block text-[11px] text-zinc-500">
+              <span className="mt-0.5 block text-[11px] font-semibold text-zinc-400">
                 Jeet ka hisab
               </span>
             </div>
             <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-              <span className="block text-xs font-semibold text-zinc-400">
+              <span className="block text-xs font-bold text-zinc-300">
                 Tournaments Khele
               </span>
               <span className="font-mono-num mt-1 block text-lg font-extrabold text-white">
                 {totalTournaments}
               </span>
-              <span className="mt-0.5 block text-[11px] text-zinc-500">
+              <span className="mt-0.5 block text-[11px] font-semibold text-zinc-400">
                 Kul matches joined
               </span>
             </div>
             <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-              <span className="block text-xs font-semibold text-zinc-400">
+              <span className="block text-xs font-bold text-zinc-300">
                 Kitne Jeete
               </span>
               <span className="font-mono-num mt-1 block text-lg font-extrabold text-amber-300">
                 {totalWins}
               </span>
-              <span className="mt-0.5 block text-[11px] text-zinc-500">
+              <span className="mt-0.5 block text-[11px] font-semibold text-zinc-400">
                 Verified wins
               </span>
             </div>
             <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-              <span className="block text-xs font-semibold text-zinc-400">PKR Jeete</span>
-              <span className="font-mono-num mt-1 block text-lg font-extrabold text-emerald-300">
+              <span className="block text-xs font-bold text-zinc-300">PKR Jeete</span>
+              <span className="font-mono-num mt-1 block text-lg font-extrabold text-emerald-400">
                 Rs {totalPkrWon.toLocaleString()}
               </span>
-              <span className="mt-0.5 block text-[11px] text-zinc-500">
+              <span className="mt-0.5 block text-[11px] font-semibold text-zinc-400">
                 Naye player Rs 0
               </span>
             </div>
@@ -217,14 +215,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           <div className="mt-5 text-left">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-zinc-200">Maujooda Progress</span>
-              <span className="font-mono-num font-bold text-[#FF7A1A]">
+              <span className="font-bold text-zinc-300">Maujooda Progress</span>
+              <span className="font-mono-num font-bold text-amber-300">
                 {user.xp} / {xpTarget} XP · {xpPercent}%
               </span>
             </div>
             <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-[#191C26]">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] transition-all duration-300"
+                className="h-full rounded-full bg-gradient-to-r from-[#FF7A00] to-amber-400 transition-all duration-300"
                 style={{width: `${xpPercent}%`}}
               />
             </div>
@@ -238,22 +236,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       {/* Right Column: Identity Settings + My Tournaments */}
       <div className="space-y-6 lg:col-span-7">
-        <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="font-display text-2xl font-extrabold text-white">Pehchan</h2>
-              <p className="mt-1 text-xs font-medium text-zinc-400">
-                Apna In-Game Naam, UID, Mobile Number aur DP yahan se update karein
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenAiHelp}
-              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-3.5 py-2 text-xs font-extrabold text-white"
-            >
-              <Bot className="h-3.5 w-3.5" />
-              AI Voice Help
-            </button>
+        <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
+          <div>
+            <h2 className="font-display text-2xl font-extrabold text-white">
+              Pehchan
+            </h2>
+            <p className="mt-1 text-xs font-semibold text-zinc-300">
+              Apna In-Game Naam, UID, Mobile Number aur DP yahan se update karein
+            </p>
           </div>
 
           <form onSubmit={handleSave} className="mt-4 space-y-4">
@@ -359,16 +349,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </section>
 
         {/* My Joined Tournaments */}
-        <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
+        <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
           <div className="flex items-center justify-between gap-3">
             <h2 className="font-display text-2xl font-extrabold text-white">
               Meri Tournaments
             </h2>
-            <Trophy className="h-5 w-5 text-amber-400" />
+            <Trophy className="h-5 w-5 text-amber-300" />
           </div>
 
           {userJoins.length === 0 ? (
-            <p className="mt-3 text-xs font-medium text-zinc-400">
+            <p className="mt-3 text-xs font-semibold text-zinc-300">
               Abhi koi tournament join nahi ki. Home tab se koi room join karein.
             </p>
           ) : (
@@ -381,10 +371,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     className="flex flex-col justify-between gap-3 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center"
                   >
                     <div>
-                      <p className="text-sm font-bold text-white">{j.tour}</p>
-                      <p className="mt-0.5 text-xs text-zinc-400">
+                      <p className="text-sm font-extrabold text-white">{j.tour}</p>
+                      <p className="mt-0.5 text-xs font-semibold text-zinc-300">
                         {j.type} · {j.time} ·{' '}
-                        <span className="font-mono-num font-bold text-amber-300">
+                        <span className="font-mono-num font-extrabold text-amber-300">
                           {j.settled
                             ? `Result: Rs ${j.payoutAmount ?? 0}${
                                 (j.payoutTokens ?? 0) > 0
@@ -395,7 +385,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         </span>
                       </p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex flex-wrap shrink-0 items-center gap-2">
                       <button
                         type="button"
                         onClick={() => onOpenRoom(j)}

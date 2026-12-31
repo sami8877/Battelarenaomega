@@ -9,13 +9,34 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #0a0b0f;
+    background-color: #06070A;
+    background-image:
+      radial-gradient(ellipse 90% 55% at 50% -14%, rgba(255, 107, 0, 0.16), transparent 64%),
+      radial-gradient(ellipse 55% 42% at 94% 10%, rgba(245, 158, 11, 0.09), transparent 58%),
+      radial-gradient(ellipse 50% 42% at 6% 14%, rgba(56, 189, 248, 0.08), transparent 58%),
+      linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
+    background-size: auto, auto, auto, 56px 56px, 56px 56px;
+    background-attachment: fixed;
     color: #f4f4f6;
+    font-weight: 500;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-weight: 900;
+    letter-spacing: 0.01em;
   }
 }
 
 .font-display {
   font-family: var(--font-display);
+  font-weight: 800;
 }
 
 .font-mono-num {
@@ -25,6 +46,84 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Bold Championship Edge Lighting */
+.arena-edge-glow {
+  box-shadow:
+    0 18px 42px -22px rgba(0, 0, 0, 0.92),
+    0 0 28px -10px rgba(255, 107, 0, 0.34);
+}
+
+.arena-glow-gold {
+  box-shadow:
+    0 18px 42px -22px rgba(0, 0, 0, 0.92),
+    0 0 30px -10px rgba(251, 191, 36, 0.38);
+}
+
+.arena-glow-emerald {
+  box-shadow:
+    0 18px 42px -22px rgba(0, 0, 0, 0.92),
+    0 0 26px -10px rgba(16, 185, 129, 0.32);
+}
+
+.arena-glow-league {
+  box-shadow:
+    0 20px 44px -22px rgba(0, 0, 0, 0.94),
+    0 0 32px -10px rgba(245, 158, 11, 0.42);
+}
+
+.arena-glow-scrim {
+  box-shadow:
+    0 20px 44px -22px rgba(0, 0, 0, 0.94),
+    0 0 28px -10px rgba(56, 189, 248, 0.34);
+}
+
+.arena-glow-crimson {
+  box-shadow:
+    0 20px 44px -22px rgba(0, 0, 0, 0.94),
+    0 0 28px -10px rgba(244, 63, 94, 0.32);
+}
+
+@keyframes arenaFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes arenaLogoFloat {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.03);
+  }
+}
+
+.arena-enter {
+  animation: arenaFadeUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.arena-card {
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 190ms ease,
+    background-color 190ms ease,
+    box-shadow 190ms ease;
+}
+
+.arena-card:hover {
+  transform: translateY(-2px);
+}
+
+.arena-logo-motion {
+  animation: arenaLogoFloat 4s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

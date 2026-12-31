@@ -3,6 +3,7 @@ import {
   browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
   setPersistence,
 } from 'firebase/auth';
 import {doc, getDocFromServer, getFirestore} from 'firebase/firestore';
@@ -79,3 +80,8 @@ async function testConnection() {
 }
 
 void testConnection();
+onAuthStateChanged(auth, (fbUser) => {
+  if (fbUser) {
+    void testConnection();
+  }
+});

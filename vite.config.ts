@@ -12,13 +12,20 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
+        includeAssets: [
+          'zero-sports-logo-v3.jpg',
+          'zs-icon-v3.svg',
+          'zs-apple-touch-v3.png',
+          'zs-icon-192-v3.png',
+          'zs-icon-512-v3.png',
+          'zs-maskable-512-v3.png',
+        ],
         manifest: {
-          id: '/',
-          name: 'Battle Arena PK - Omega',
-          short_name: 'BattleArena',
+          id: '/?app=zero-esports-official',
+          name: 'Zero E-Sports Official',
+          short_name: 'Zero E-Sports',
           description:
-            'Mobile esports tournament arena, rewards hub, and cloud coin wallet for Battle Royale, Clash Squad, and Lone Wolf players.',
+            'Zero E-Sports Official — Mobile esports tournament arena with 3 Matches Free, unique team entries, live participant rosters, and PKR rewards.',
           theme_color: '#0A0B0F',
           background_color: '#0A0B0F',
           display: 'standalone',
@@ -26,19 +33,19 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/zs-icon-192-v3.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/zs-icon-512-v3.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/zs-maskable-512-v3.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -46,6 +53,12 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
+          ignoreURLParametersMatching: [/.*/],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
@@ -80,8 +93,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

@@ -23,7 +23,7 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="result-modal-title"
@@ -81,17 +81,38 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
                 </div>
               ) : (
                 <div className="mt-2 space-y-2">
-                  {winners.map((w, idx) => (
+                  {winners.map((w, idx) => {
+                    const posNum = w.rank && w.rank > 0 ? w.rank : idx + 1;
+                    const posLabel =
+                      posNum === 1
+                        ? '1st'
+                        : posNum === 2
+                          ? '2nd'
+                          : posNum === 3
+                            ? '3rd'
+                            : `${posNum}th`;
+                    return (
                     <div
                       key={w.joinId || `winner-${idx}`}
                       className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-[#101D18] p-3.5"
                     >
                       <div className="min-w-0">
                         <p className="text-sm font-extrabold text-white">
-                          #{idx + 1} · {w.playerName}
+                          <span className="font-mono-num mr-1.5 text-amber-300">
+                            {posLabel}
+                          </span>
+                          · {w.playerName}
                         </p>
-                        <p className="font-mono-num mt-0.5 text-[11px] text-amber-300">
-                          UID: {w.playerInGameUid || '-'}
+                        <p className="mt-0.5 text-[11px] font-bold text-sky-300">
+                          {w.groupNumber ? (
+                            <span className="font-mono-num mr-1.5 text-amber-300">
+                              G{w.groupNumber} ·
+                            </span>
+                          ) : null}
+                          {w.teamName ? `Team: ${w.teamName} · ` : ''}
+                          <span className="font-mono-num text-amber-300">
+                            UID: {w.playerInGameUid || '-'}
+                          </span>
                         </p>
                         {w.partnerName && (
                           <p className="mt-0.5 text-[11px] font-semibold text-emerald-300">
@@ -112,7 +133,8 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
                         )}
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               )}
             </div>
@@ -132,7 +154,17 @@ export const MatchResultModal: React.FC<MatchResultModalProps> = ({
                     >
                       <div className="min-w-0">
                         <p className="truncate font-bold text-zinc-200">
+                          {p.groupNumber ? (
+                            <span className="font-mono-num mr-1.5 text-amber-300">
+                              G{p.groupNumber}
+                            </span>
+                          ) : null}
                           {p.playerName}
+                          {p.teamName ? (
+                            <span className="ml-1.5 text-[11px] font-semibold text-sky-300">
+                              · {p.teamName}
+                            </span>
+                          ) : null}
                         </p>
                         <p className="font-mono-num text-[11px] text-zinc-500">
                           UID: {p.playerInGameUid || '-'}

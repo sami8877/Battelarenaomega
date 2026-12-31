@@ -1,6 +1,6 @@
 export type PanelMode = 'player' | 'owner' | 'admin2';
 
-export type AppPage = 'login' | 'home' | 'tasks' | 'wallet' | 'profile';
+export type AppPage = 'login' | 'home' | 'squad' | 'leaderboard' | 'tasks' | 'wallet' | 'profile';
 
 export type ArenaMode =
   | 'All'
@@ -8,6 +8,8 @@ export type ArenaMode =
   | 'BR Duo'
   | 'CS'
   | 'Lone Wolf'
+  | 'League Room'
+  | 'Scrim'
   | 'Solo'
   | 'Duo'
   | 'Daily Scrims';
@@ -43,11 +45,26 @@ export interface MatchResultEntry {
   joinId: string;
   playerName: string;
   playerInGameUid: string;
+  teamName?: string;
   partnerName?: string;
   partnerInGameUid?: string;
+  groupNumber?: number;
+  rank?: number;
   pkrWon: number;
   tokensSent: number;
   won: boolean;
+}
+
+export interface TournamentParticipant {
+  teamKey: string;
+  tourId: string;
+  playerUid: string;
+  ign: string;
+  teamName: string;
+  groupNumber?: number;
+  playerInGameUid?: string;
+  partnerName?: string;
+  createdAt: string;
 }
 
 export interface Tournament {
@@ -112,6 +129,9 @@ export interface JoinedTournament {
   num: string;
   playerName: string;
   playerInGameUid?: string;
+  teamName?: string;
+  teamKey?: string;
+  groupNumber?: number;
   partnerName?: string;
   partnerInGameUid?: string;
   tourId: string;
@@ -143,6 +163,62 @@ export interface WheelSegment {
   coins: number;
   xp: number;
   color: string;
+}
+
+export interface LeaderboardEntry {
+  uid: string;
+  name: string;
+  pic: string;
+  team: string;
+  wins: number;
+  xp: number;
+  pkrWon: number;
+}
+
+export interface CancelRequest {
+  id: string;
+  joinId: string;
+  tourId: string;
+  tourName: string;
+  playerUid: string;
+  playerName: string;
+  playerInGameUid: string;
+  num: string;
+  entry: number;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  createdAt: string;
+}
+
+export type PlayerRole = 'Sniper' | 'Supporter' | 'Primary' | 'Nader' | 'IGL';
+
+export type SquadPostMode = 'League Room' | 'Scrim' | 'BR' | 'BR Duo' | 'CS' | 'Lone Wolf';
+
+export interface SquadPost {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  inGameUid: string;
+  squadName: string;
+  role: PlayerRole;
+  mode: SquadPostMode;
+  playersNeeded: number;
+  whatsapp: string;
+  note: string;
+  status: 'Open' | 'Filled';
+  interestedCount: number;
+  createdAt: string;
+  createdAtMs: number;
+}
+
+export interface SiteSettings {
+  jazzcashNumber: string;
+  jazzcashLabel: string;
+  easypaisaNumber: string;
+  whatsappPrimary: string;
+  whatsappPrimaryLabel: string;
+  whatsappSecondary: string;
+  whatsappSecondaryLabel: string;
 }
 
 export interface ToastMessage {

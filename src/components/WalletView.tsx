@@ -2,7 +2,6 @@ import React, {useMemo, useState} from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
-  Bot,
   CheckCircle2,
   Copy,
   MessageCircle,
@@ -13,16 +12,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  DEFAULT_SITE_SETTINGS,
   DEPOSIT_AMOUNTS,
-  MERCHANT_ACCOUNT_LABEL,
-  MERCHANT_JAZZCASH_NUMBER,
-  WHATSAPP_SUPPORT_DISPLAY,
-  WHATSAPP_SUPPORT_LINK,
+  buildWhatsAppUrl,
+  formatPhoneDisplay,
 } from '../data/initialData';
 import type {
   CoinTransfer,
   DepositRequest,
   JoinedTournament,
+  SiteSettings,
   UserAccount,
   WithdrawRequest,
 } from '../types';
@@ -33,6 +32,7 @@ interface WalletViewProps {
   wds: WithdrawRequest[];
   transfers: CoinTransfer[];
   joins: JoinedTournament[];
+  siteSettings?: SiteSettings;
   onCopy: (value: string, label: string) => void;
   onSubmitDeposit: (params: {
     amount: number;
@@ -43,7 +43,6 @@ interface WalletViewProps {
     amount: number;
   }) => Promise<boolean>;
   onSendCoins: (params: {recipient: string; amount: number}) => Promise<boolean>;
-  onOpenAiHelp: () => void;
 }
 
 export const WalletView: React.FC<WalletViewProps> = ({
@@ -52,11 +51,11 @@ export const WalletView: React.FC<WalletViewProps> = ({
   wds,
   transfers,
   joins,
+  siteSettings = DEFAULT_SITE_SETTINGS,
   onCopy,
   onSubmitDeposit,
   onSubmitWithdraw,
   onSendCoins,
-  onOpenAiHelp,
 }) => {
   const [depAmt, setDepAmt] = useState(100);
   const [depFileName, setDepFileName] = useState('');
@@ -161,45 +160,35 @@ export const WalletView: React.FC<WalletViewProps> = ({
     userJoins.length > 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 arena-enter">
       {/* Wallet Summary Banner */}
-      <section className="rounded-2xl border border-white/15 bg-gradient-to-br from-[#161924] to-[#11131B] p-6 shadow-xl">
+      <section className="arena-glow-emerald rounded-2xl border border-emerald-500/40 bg-[#13151D] p-6">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-[#FF7A1A]">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-zinc-300">
               Mera Cloud Wallet
             </p>
-            <div className="font-mono-num mt-1 text-3xl font-extrabold text-white sm:text-4xl">
+            <div className="font-mono-num mt-1 text-3xl font-extrabold text-emerald-400 sm:text-4xl">
               Rs {user.pkr.toLocaleString()} PKR
             </div>
             <p className="mt-1 text-xs font-semibold text-zinc-300">
               Match kills aur placements se jeete gaye PKR withdraw ho sakte hain
             </p>
           </div>
-          <div className="flex items-center gap-3 self-start sm:self-center">
-            <button
-              type="button"
-              onClick={onOpenAiHelp}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-4 py-2 text-xs font-extrabold text-white shadow-md shadow-[#FF6B00]/20"
-            >
-              <Bot className="h-4 w-4" />
-              Wallet AI Help
-            </button>
-            <div className="hidden h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#FF6B00]/20 text-[#FF7A1A] sm:flex">
-              <Wallet className="h-6 w-6" />
-            </div>
+          <div className="hidden h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-400 sm:flex">
+            <Wallet className="h-6 w-6" />
           </div>
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-emerald-500/30 bg-[#121917] p-3.5">
-            <span className="block text-xs font-bold text-emerald-400">
+          <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
+            <span className="block text-xs font-bold text-zinc-300">
               Withdrawable Winnings
             </span>
-            <span className="font-mono-num mt-1 block text-xl font-extrabold text-white">
+            <span className="font-mono-num mt-1 block text-xl font-extrabold text-emerald-400">
               Rs {user.pkr.toLocaleString()} PKR
             </span>
-            <span className="mt-1 block text-[11px] font-medium text-zinc-400">
+            <span className="mt-1 block text-[11px] font-semibold text-zinc-400">
               Match kills &amp; wins ki kamai — JazzCash se nikalein
             </span>
           </div>
@@ -210,19 +199,19 @@ export const WalletView: React.FC<WalletViewProps> = ({
             <span className="font-mono-num mt-1 block text-xl font-extrabold text-white">
               {user.coins.toLocaleString()} Tokens
             </span>
-            <span className="mt-1 block text-[11px] font-medium text-zinc-400">
+            <span className="mt-1 block text-[11px] font-semibold text-zinc-400">
               Deposit kiye gaye tokens — match join ya dost ko bhejein
             </span>
           </div>
-          <div className="rounded-xl border border-amber-500/35 bg-[#1C1812] p-3.5">
-            <span className="block text-xs font-bold text-amber-300">
+          <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
+            <span className="block text-xs font-bold text-zinc-300">
               Bonus Tokens (Free Entry Only)
             </span>
             <span className="font-mono-num mt-1 block text-xl font-extrabold text-amber-300">
               {user.bonusCoins.toLocaleString()} Bonus
             </span>
-            <span className="mt-1 block text-[11px] font-medium text-zinc-400">
-              Ad/Spin se free mile — sirf match entry ke liye (withdraw nahi)
+            <span className="mt-1 block text-[11px] font-semibold text-zinc-400">
+              Spin/Streak se free mile — sirf match entry ke liye (withdraw nahi)
             </span>
           </div>
         </div>
@@ -230,20 +219,20 @@ export const WalletView: React.FC<WalletViewProps> = ({
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Deposit Form */}
-        <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6 lg:col-span-6">
+        <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6 lg:col-span-6">
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-2xl font-extrabold text-white">
                 Deposit Tokens (3 Asaan Steps)
               </h2>
-              <p className="text-xs font-medium text-zinc-400">
+              <p className="text-xs font-semibold text-zinc-300">
                 Amount chunein, JazzCash par bhejein, aur sirf payment screenshot upload karein
               </p>
             </div>
             <ArrowDownLeft className="h-5 w-5 text-emerald-400" />
           </div>
 
-          <p className="mt-4 text-xs font-extrabold text-[#FF7A1A]">
+          <p className="mt-4 text-xs font-extrabold text-amber-300">
             Step 1 · Deposit Amount Chunein (Rs)
           </p>
           <div className="mt-2 grid grid-cols-5 gap-2">
@@ -266,41 +255,98 @@ export const WalletView: React.FC<WalletViewProps> = ({
           <p className="mt-4 text-xs font-extrabold text-emerald-400">
             Step 2 · Is Number Par Paisay Bhejein
           </p>
-          <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-[#141E1A] px-4 py-3.5">
-            <div>
-              <span className="block text-xs font-bold text-emerald-400">
-                Send Rs {depAmt} via {MERCHANT_ACCOUNT_LABEL}
-              </span>
-              <span className="font-mono-num text-lg font-extrabold tracking-wide text-white">
-                {MERCHANT_JAZZCASH_NUMBER}
-              </span>
+          <div className="mt-2 space-y-2.5">
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-[#141E1A] px-4 py-3.5">
+              <div>
+                <span className="block text-xs font-bold text-emerald-400">
+                  Send Rs {depAmt} via{' '}
+                  {(siteSettings?.easypaisaNumber || '').trim()
+                    ? 'JazzCash'
+                    : siteSettings?.jazzcashLabel || 'JazzCash / Easypaisa'}
+                </span>
+                <span className="font-mono-num text-lg font-extrabold tracking-wide text-white">
+                  {siteSettings?.jazzcashNumber || ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onCopy(
+                    siteSettings?.jazzcashNumber || '',
+                    (siteSettings?.easypaisaNumber || '').trim()
+                      ? 'JazzCash Number'
+                      : siteSettings?.jazzcashLabel || 'JazzCash / Easypaisa',
+                  )
+                }
+                className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#13151D] px-3.5 py-1.5 text-xs font-extrabold text-white hover:border-[#FF6B00]"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => onCopy(MERCHANT_JAZZCASH_NUMBER, MERCHANT_ACCOUNT_LABEL)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#13151D] px-3.5 py-1.5 text-xs font-extrabold text-white hover:border-[#FF6B00]"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              Copy
-            </button>
+
+            {(siteSettings?.easypaisaNumber || '').trim() && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-sky-400/35 bg-[#111922] px-4 py-3.5">
+                <div>
+                  <span className="block text-xs font-bold text-sky-300">
+                    Send Rs {depAmt} via Easypaisa
+                  </span>
+                  <span className="font-mono-num text-lg font-extrabold tracking-wide text-white">
+                    {siteSettings.easypaisaNumber}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCopy(siteSettings.easypaisaNumber, 'Easypaisa Number')
+                  }
+                  className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#13151D] px-3.5 py-1.5 text-xs font-extrabold text-white hover:border-sky-400"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-xs">
-            <span className="font-semibold text-zinc-300">
-              Deposit Help WhatsApp:{' '}
-              <span className="font-mono-num font-extrabold text-emerald-300">
-                {WHATSAPP_SUPPORT_DISPLAY}
+          <div className="mt-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-xs">
+              <span className="font-semibold text-zinc-300">
+                {siteSettings.whatsappPrimaryLabel || 'Deposit Help'}:{' '}
+                <span className="font-mono-num font-extrabold text-emerald-300">
+                  {formatPhoneDisplay(siteSettings.whatsappPrimary)}
+                </span>
               </span>
-            </span>
-            <a
-              href={WHATSAPP_SUPPORT_LINK}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex shrink-0 items-center gap-1 font-extrabold text-emerald-400 hover:underline"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
-              Chat
-            </a>
+              <a
+                href={buildWhatsAppUrl(siteSettings.whatsappPrimary)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 font-extrabold text-emerald-400 hover:underline"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                Chat
+              </a>
+            </div>
+
+            {(siteSettings?.whatsappSecondary || '').trim() && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-zinc-300">
+                  {siteSettings.whatsappSecondaryLabel || 'Support #2'}:{' '}
+                  <span className="font-mono-num font-extrabold text-emerald-300">
+                    {formatPhoneDisplay(siteSettings.whatsappSecondary)}
+                  </span>
+                </span>
+                <a
+                  href={buildWhatsAppUrl(siteSettings.whatsappSecondary)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1 font-extrabold text-emerald-400 hover:underline"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  Chat
+                </a>
+              </div>
+            )}
           </div>
 
           <form onSubmit={handleDepositSubmit} className="mt-4 space-y-3.5">
@@ -355,12 +401,12 @@ export const WalletView: React.FC<WalletViewProps> = ({
         {/* Right Stack: Withdraw + Send Coins */}
         <div className="space-y-6 lg:col-span-6">
           {/* Withdraw */}
-          <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
+          <section className="arena-glow-gold rounded-2xl border border-amber-400/40 bg-[#13151D] p-6">
             {/* Prominent Non-Withdrawable Bonus Tokens Header */}
-            <div className="mb-4 rounded-xl border border-amber-500/35 bg-[#1B1710] p-3.5">
+            <div className="mb-4 rounded-xl border border-amber-400/35 bg-[#191C26] p-3.5">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-amber-300" />
                   <span className="text-xs font-extrabold text-amber-300">
                     Bonus Tokens (Non-Withdrawable)
                   </span>
@@ -379,14 +425,14 @@ export const WalletView: React.FC<WalletViewProps> = ({
                 <h2 className="font-display text-2xl font-extrabold text-white">
                   Withdraw PKR
                 </h2>
-                <p className="text-xs font-semibold text-zinc-400">
+                <p className="text-xs font-semibold text-zinc-300">
                   Available Match/Kill Winnings:{' '}
                   <span className="font-mono-num font-extrabold text-emerald-400">
                     Rs {user.pkr} PKR
                   </span>
                 </p>
               </div>
-              <ArrowUpRight className="h-5 w-5 text-amber-400" />
+              <ArrowUpRight className="h-5 w-5 text-amber-300" />
             </div>
 
             <form onSubmit={handleWithdrawSubmit} className="mt-4 space-y-3.5">
@@ -436,13 +482,13 @@ export const WalletView: React.FC<WalletViewProps> = ({
           </section>
 
           {/* Send Coins */}
-          <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
+          <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-2xl font-extrabold text-white">
                   Tokens Bhejein · Token Send
                 </h2>
-                <p className="text-xs font-medium text-zinc-400">
+                <p className="text-xs font-medium text-zinc-300">
                   Sirf Top-Up Tokens ({user.coins} available) dost ko send ho sakte hain
                 </p>
               </div>
@@ -499,7 +545,7 @@ export const WalletView: React.FC<WalletViewProps> = ({
       </div>
 
       {/* Recent Transactions */}
-      <section className="rounded-2xl border border-white/15 bg-[#13151D] p-6">
+      <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
         <h2 className="font-display text-2xl font-extrabold text-white">
           Haliya Transactions
         </h2>

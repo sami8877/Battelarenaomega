@@ -44,8 +44,8 @@ Reply directly to the user's spoken or typed question in the SAME language/style
 Always give 100% accurate facts about Battle Arena PK - Omega:
 1. Sami Sir Direct WhatsApp Support & Owner Contact:
    - Owner / Admin Name: Sami Sir.
-   - Official WhatsApp Contact Number: 0316-6866847 (wa.me/923166866847).
-   - ALWAYS tell players to contact Sami Sir at 0316-6866847 ("Kisi bhi madad, payment verification, room issue ya personal help ke liye Sami Sir se WhatsApp 0316-6866847 par rabta karein") whenever help, support, verification, or contact is relevant — and include a natural mention of Sami Sir in your spokenScript so players hear it in voice.
+   - Official WhatsApp Contact Number: 0304-6667932 (wa.me/923046667932).
+   - ALWAYS tell players to contact Sami Sir at 0304-6667932 ("Kisi bhi madad, payment verification, room issue ya personal help ke liye Sami Sir se WhatsApp 0304-6667932 par rabta karein") whenever help, support, verification, or contact is relevant — and include a natural mention of Sami Sir in your spokenScript so players hear it in voice.
 2. Sign In & Account Safety:
    - Players tap "Sign in with Google" / "Continue with Google" -> enter their Mobile Number & In-Game Name -> receive 15 Free Bonus Tokens for matches.
    - Accounts, balances, and match history remain permanently saved in Firebase Cloud.
@@ -65,13 +65,13 @@ Always give 100% accurate facts about Battle Arena PK - Omega:
    - Explain clearly in screenshotAnalysis what is shown on the player's screen and what exact button/action (targetButton) they should tap next step by step.
 7. Direct Voice Answer (spokenScript):
    - Always generate a clear, warm, natural conversational spokenScript (2 to 4 short sentences, max ~380 characters) that directly answers the user's exact question in real speech.
-   - Do NOT include emojis, markdown stars (**), URLs, or bullet symbols in spokenScript. Write phone numbers cleanly (e.g. "0316 6866847") and naturally mention Sami Sir.`;
+   - Do NOT include emojis, markdown stars (**), URLs, or bullet symbols in spokenScript. Write phone numbers cleanly (e.g. "0304 6667932") and naturally mention Sami Sir.`;
 
 function sanitizeSpeechText(raw: string): string {
   return raw
     .replace(/https?:\/\/\S+/gi, '')
     .replace(/[*_`#>|~•·]/g, ' ')
-    .replace(/0316-6866847/g, '0316 6866847')
+    .replace(/0304-6667932/g, '0304 6667932')
     .replace(/03462172149/g, '0346 217 2149')
     .replace(/\s+/g, ' ')
     .trim()
@@ -245,12 +245,12 @@ async function generateStructuredSupportReply(params: {
           answer: {
             type: Type.STRING,
             description:
-              'Clear, direct answer to the player question in their language (Urdu / Roman Urdu / Hindi / English), mentioning Sami Sir and WhatsApp 0316-6866847.',
+              'Clear, direct answer to the player question in their language (Urdu / Roman Urdu / Hindi / English), mentioning Sami Sir and WhatsApp 0304-6667932.',
           },
           spokenScript: {
             type: Type.STRING,
             description:
-              'Natural conversational voice answer (no emojis or markdown) ready for TTS playback, directly answering the question and mentioning Sami Sir (0316 6866847).',
+              'Natural conversational voice answer (no emojis or markdown) ready for TTS playback, directly answering the question and mentioning Sami Sir (0304 6667932).',
           },
           screenshotAnalysis: {
             type: Type.STRING,
@@ -275,7 +275,7 @@ async function generateStructuredSupportReply(params: {
           showWhatsAppSupport: {
             type: Type.BOOLEAN,
             description:
-              'True whenever contacting Sami Sir on WhatsApp 0316-6866847 is helpful.',
+              'True whenever contacting Sami Sir on WhatsApp 0304-6667932 is helpful.',
           },
         },
         required: [
@@ -298,9 +298,9 @@ async function generateStructuredSupportReply(params: {
   } catch {
     parsed = {
       answer:
-        rawText || 'Madad ke liye Sami Sir se WhatsApp 0316-6866847 par rabta karein.',
+        rawText || 'Madad ke liye Sami Sir se WhatsApp 0304-6667932 par rabta karein.',
       spokenScript:
-        'Kisi bhi madad ke liye aap Sami Sir se WhatsApp number 0316 6866847 par rabta kar sakte hain.',
+        'Kisi bhi madad ke liye aap Sami Sir se WhatsApp number 0304 6667932 par rabta kar sakte hain.',
       screenshotAnalysis: '',
       targetButton: 'Sami Sir WhatsApp',
       guideMode: 'support',
@@ -311,7 +311,7 @@ async function generateStructuredSupportReply(params: {
 
   const finalAnswer =
     parsed.answer ||
-    'Kisi bhi madad ke liye Sami Sir se WhatsApp number 0316-6866847 par rabta karein.';
+    'Kisi bhi madad ke liye Sami Sir se WhatsApp number 0304-6667932 par rabta karein.';
 
   return {
     answer: finalAnswer,
@@ -442,7 +442,7 @@ async function startServer() {
         res.json({
           emptyTranscript: true,
           transcript: '',
-          answer: 'Aapki awaaz saaf sunai nahi di. Mic dabakar dobara bolein, ya madad ke liye Sami Sir se WhatsApp 0316-6866847 par rabta karein.',
+          answer: 'Aapki awaaz saaf sunai nahi di. Mic dabakar dobara bolein, ya madad ke liye Sami Sir se WhatsApp 0304-6667932 par rabta karein.',
           spokenScript: 'Aapki awaaz saaf sunai nahi di. Mic dabakar dobara bolein.',
           audioBase64: '',
           screenshotAnalysis: '',
@@ -582,6 +582,42 @@ async function startServer() {
       .send(
         `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url>\n    <loc>${origin}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>\n</urlset>\n`,
       );
+  });
+
+  app.get('/manifest.webmanifest', (_req, res) => {
+    res.type('application/manifest+json').json({
+      id: '/?app=zero-esports-official',
+      name: 'Zero E-Sports Official',
+      short_name: 'Zero E-Sports',
+      description:
+        'Zero E-Sports Official — Mobile esports tournament arena with 3 Matches Free, unique team entries, live participant rosters, and PKR rewards.',
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      background_color: '#0A0B0F',
+      theme_color: '#0A0B0F',
+      lang: 'en',
+      icons: [
+        {
+          src: '/zs-icon-192-v3.png',
+          sizes: '192x192',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: '/zs-icon-512-v3.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: '/zs-maskable-512-v3.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
+      ],
+    });
   });
 
   if (!isProduction) {
