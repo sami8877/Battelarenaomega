@@ -1,1135 +1,706 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useMemo, useState} from 'react';
 import {
   CheckCircle2,
   Clock,
   Copy,
-  Crosshair,
-  Flame,
+  KeyRound,
   Lock,
   MessageCircle,
   Radio,
   Shield,
   Trophy,
-  Users,
   X,
 } from 'lucide-react';
-import {collection, limit, onSnapshot, query} from 'firebase/firestore';
 import {
-  ARENA_MODES,
-  DEFAULT_BR_PER_KILL,
-  DEFAULT_BR_POSITIONS,
-  DEFAULT_SITE_SETTINGS,
-  GROUP_MATCH_MAX_SLOTS,
   buildWhatsAppUrl,
   formatPhoneDisplay,
-  isGroupMatchType,
+  getGroupLabel,
+  getOrdinalShort,
+  SCRIM_MAX_GROUPS,
+  SCRIMS_HERO_IMAGE_URL,
 } from '../data/initialData';
-import {db} from '../firebase';
-import type {
-  AppPage,
-  ArenaMode,
-  JoinedTournament,
-  LeaderboardEntry,
-  SiteSettings,
-  SquadPost,
-  Tournament,
-} from '../types';
-import {MatchParticipantsList} from './MatchParticipantsList';
+import type {PlayerAccount, Scrim, ScrimGroupSlot, ScrimJoin, SiteSettings} from '../types';
 import {PWAInstallButton} from './PWAInstallButton';
+import {ScrimGroupsBoard} from './ScrimGroupsBoard';
 
 interface HomeViewProps {
-  tours: Tournament[];
-  joins: JoinedTournament[];
-  leaderboard?: LeaderboardEntry[];
-  needPlayers?: SquadPost[];
-  userUid: string;
-  siteSettings?: SiteSettings;
-  defaultPlayerName: string;
-  defaultPlayerUid: string;
-  defaultTeamName?: string;
-  onNavigate?: (page: AppPage) => void;
-  onJoinTournament: (
-    tourId: string,
-    details?: {
-      playerName?: string;
-      playerInGameUid?: string;
-      teamName?: string;
-      groupNumber?: number;
-      partnerName?: string;
-      partnerInGameUid?: string;
-    },
-  ) => Promise<JoinedTournament | null>;
-  onOpenRoom: (joined: JoinedTournament) => void;
-  onOpenResult?: (tournament: Tournament) => void;
+  scrims: Scrim[];
+  scrimsLoaded: boolean;
+  joins: ScrimJoin[];
+  player: PlayerAccount | null;
+  siteSettings: SiteSettings;
+  isSignedIn: boolean;
+  isAdmin: boolean;
+  onGoogleSignIn: () => Promise<boolean>;
+  onBookGroup: (params: {
+    scrimId: string;
+    groupNumber: number;
+    iglName: string;
+    teamName: string;
+    inGameUid: string;
+  }) => Promise<ScrimJoin | null>;
+  onRemoveSlot?: (scrimId: string, slot: ScrimGroupSlot) => Promise<boolean>;
+  onOpenRoom: (joined: ScrimJoin) => void;
   onCopy: (value: string, label: string) => Promise<void> | void;
 }
 
-function formatCountdown(totalSec: number): string {
-  const hrs = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  return [hrs, mins, secs].map((v) => String(v).padStart(2, '0')).join(':');
-}
+type ScrimFilter = 'all' | 'open' | 'live' | 'joined';
 
 export const HomeView: React.FC<HomeViewProps> = ({
-  tours,
+  scrims,
+  scrimsLoaded,
   joins,
-  userUid,
-  siteSettings = DEFAULT_SITE_SETTINGS,
-  defaultPlayerName,
-  defaultPlayerUid,
-  defaultTeamName = '',
-  onJoinTournament,
+  player,
+  siteSettings,
+  isSignedIn,
+  isAdmin,
+  onGoogleSignIn,
+  onBookGroup,
+  onRemoveSlot,
   onOpenRoom,
   onCopy,
 }) => {
-  const [selectedMode, setSelectedMode] = useState<ArenaMode>('All');
-  const [onlyJoinedFilter, setOnlyJoinedFilter] = useState(false);
-  const [onlyOpenFilter, setOnlyOpenFilter] = useState(false);
-  const [joiningId, setJoiningId] = useState<string | null>(null);
-  const [expandedJoinTourId, setExpandedJoinTourId] = useState<string | null>(null);
-  const [inlineCardTab, setInlineCardTab] = useState<Record<string, 'teams' | 'results' | null>>({});
-  const [playerNameInput, setPlayerNameInput] = useState(defaultPlayerName);
-  const [playerUidInput, setPlayerUidInput] = useState(defaultPlayerUid);
-  const [teamNameInput, setTeamNameInput] = useState(defaultTeamName);
-  const [partnerNameInput, setPartnerNameInput] = useState('');
-  const [partnerUidInput, setPartnerUidInput] = useState('');
-  const [selectedGroupInput, setSelectedGroupInput] = useState<number | null>(null);
-  const [takenGroupsMap, setTakenGroupsMap] = useState<Record<number, string>>({});
-  const [loadingGroups, setLoadingGroups] = useState(false);
+  const [filter, setFilter] = useState<ScrimFilter>('all');
+  const [expandedFormScrimId, setExpandedFormScrimId] = useState<string | null>(null);
+  const [selectedGroupByScrim, setSelectedGroupByScrim] = useState<Record<string, number>>({});
+  const [resultsOpenByScrim, setResultsOpenByScrim] = useState<Record<string, boolean>>({});
+  const [slotsCache, setSlotsCache] = useState<Record<string, ScrimGroupSlot[]>>({});
+  const [iglName, setIglName] = useState(player?.name || '');
+  const [teamName, setTeamName] = useState(player?.team || '');
+  const [gameUid, setGameUid] = useState(player?.inGameUid || '');
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
 
-  const expandedTour = useMemo(
-    () => tours.find((t) => t.id === expandedJoinTourId) || null,
-    [expandedJoinTourId, tours],
-  );
-  const expandedIsGroupMatch = isGroupMatchType(expandedTour?.type);
-
-  useEffect(() => {
-    if (!expandedJoinTourId || !expandedIsGroupMatch) {
-      setTakenGroupsMap({});
-      setSelectedGroupInput(null);
-      setLoadingGroups(false);
-      return;
-    }
-    setLoadingGroups(true);
-    const q = query(
-      collection(db, 'tournaments', expandedJoinTourId, 'participants'),
-      limit(50),
+  const isInAppBrowser = useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    return /FBAN|FBAV|Instagram|WhatsApp|Line\/|MicroMessenger|TikTok|Snapchat|; wv\)/i.test(
+      ua,
     );
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        const nextMap: Record<number, string> = {};
-        snap.docs.forEach((docSnap) => {
-          const d = docSnap.data();
-          const g = Number(d.groupNumber ?? 0);
-          if (Number.isInteger(g) && g >= 1 && g <= GROUP_MATCH_MAX_SLOTS) {
-            nextMap[g] = String(d.teamName || d.ign || 'Taken');
-          }
-        });
-        setTakenGroupsMap(nextMap);
-        setSelectedGroupInput((prev) => {
-          if (prev && prev >= 1 && prev <= GROUP_MATCH_MAX_SLOTS && !nextMap[prev]) {
-            return prev;
-          }
-          for (let i = 1; i <= GROUP_MATCH_MAX_SLOTS; i += 1) {
-            if (!nextMap[i]) return i;
-          }
-          return null;
-        });
-        setLoadingGroups(false);
-      },
-      () => {
-        setLoadingGroups(false);
-      },
-    );
-    return unsubscribe;
-  }, [expandedIsGroupMatch, expandedJoinTourId]);
-
-  useEffect(() => {
-    if (expandedJoinTourId === null) {
-      setPlayerNameInput(defaultPlayerName);
-      setPlayerUidInput(defaultPlayerUid);
-      setTeamNameInput(defaultTeamName);
-    }
-  }, [defaultPlayerName, defaultPlayerUid, defaultTeamName, expandedJoinTourId]);
+  }, []);
 
   const joinedMap = useMemo(() => {
-    const map = new Map<string, JoinedTournament>();
+    const map = new Map<string, ScrimJoin>();
+    if (!player) return map;
     joins
-      .filter((j) => j.playerUid === userUid)
+      .filter((j) => j.playerUid === player.uid)
       .forEach((j) => map.set(j.tourId, j));
     return map;
-  }, [joins, userUid]);
+  }, [joins, player]);
 
-  const modeCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    tours.forEach((t) => {
-      const status = t.status || 'open';
-      if (status !== 'ended') {
-        counts.set(t.type, (counts.get(t.type) ?? 0) + 1);
-        if (t.type === 'Daily Scrims') {
-          counts.set('Scrim', (counts.get('Scrim') ?? 0) + 1);
-        }
+  const stats = useMemo(() => {
+    let openCount = 0;
+    let liveCount = 0;
+    let openGroups = 0;
+    scrims.forEach((s) => {
+      if (s.status === 'live') liveCount += 1;
+      if (s.status === 'open' && s.slotsFilled < SCRIM_MAX_GROUPS) {
+        openCount += 1;
+        openGroups += Math.max(0, SCRIM_MAX_GROUPS - s.slotsFilled);
       }
     });
-    return counts;
-  }, [tours]);
+    return {total: scrims.length, openCount, liveCount, openGroups};
+  }, [scrims]);
 
-  const myJoinedCount = useMemo(
-    () => tours.filter((t) => joinedMap.has(t.id)).length,
-    [joinedMap, tours],
-  );
+  const filteredScrims = useMemo(() => {
+    return scrims.filter((s) => {
+      if (filter === 'open') return s.status === 'open' && s.slotsFilled < SCRIM_MAX_GROUPS;
+      if (filter === 'live') return s.status === 'live';
+      if (filter === 'joined') return joinedMap.has(s.id);
+      return true;
+    });
+  }, [scrims, filter, joinedMap]);
 
-  const openMatchesCount = useMemo(
-    () =>
-      tours.filter((t) => {
-        const st = t.status || 'open';
-        return st === 'open' && t.slotsFilled < t.slotsTotal;
-      }).length,
-    [tours],
-  );
+  const openBookingFor = (scrim: Scrim, groupNumber?: number) => {
+    setIglName((prev) => prev || player?.name || '');
+    setTeamName((prev) => prev || player?.team || '');
+    setGameUid((prev) => prev || player?.inGameUid || '');
 
-  const arenaSummary = useMemo(() => {
-    let activeMatches = 0;
-    let openSeats = 0;
-    let prizePool = 0;
-    tours.forEach((t) => {
-      const st = t.status || 'open';
-      if (st !== 'ended') {
-        activeMatches += 1;
-        prizePool += Number(t.prize) || 0;
-        if (st === 'open') {
-          openSeats += Math.max(0, t.slotsTotal - t.slotsFilled);
+    if (groupNumber) {
+      setSelectedGroupByScrim((prev) => ({...prev, [scrim.id]: groupNumber}));
+    } else {
+      const taken = new Set((slotsCache[scrim.id] || []).map((s) => s.groupNumber));
+      for (let i = 1; i <= SCRIM_MAX_GROUPS; i += 1) {
+        if (!taken.has(i)) {
+          setSelectedGroupByScrim((prev) => ({...prev, [scrim.id]: i}));
+          break;
         }
       }
-    });
-    return {activeMatches, openSeats, prizePool};
-  }, [tours]);
+    }
+    setExpandedFormScrimId(scrim.id);
+  };
 
-  const filteredTours = useMemo(() => {
-    const priorityOf = (t: Tournament): number => {
-      const st = t.status || 'open';
-      const isJoined = joinedMap.has(t.id);
-      const hasSeats = t.slotsFilled < t.slotsTotal;
-      if (st === 'live') return isJoined ? 0 : 1;
-      if (isJoined && st !== 'ended') return 2;
-      if (st === 'open' && hasSeats) return 3;
-      if (st === 'open' && !hasSeats) return 4;
-      if (st === 'closed') return 5;
-      return 6;
-    };
-
-    return tours
-      .filter((t) => {
-        if (selectedMode !== 'All') {
-          if (selectedMode === 'Scrim') {
-            if (t.type !== 'Scrim' && t.type !== 'Daily Scrims') return false;
-          } else if (t.type !== selectedMode) {
-            return false;
-          }
-        }
-        if (onlyJoinedFilter && !joinedMap.has(t.id)) return false;
-        if (onlyOpenFilter) {
-          const st = t.status || 'open';
-          if (st !== 'open' || t.slotsFilled >= t.slotsTotal) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        const diff = priorityOf(a) - priorityOf(b);
-        if (diff !== 0) return diff;
-        const aTime = a.startAtMs || Number.MAX_SAFE_INTEGER;
-        const bTime = b.startAtMs || Number.MAX_SAFE_INTEGER;
-        if (aTime !== bTime) return aTime - bTime;
-        return a.countdownSec - b.countdownSec;
-      });
-  }, [joinedMap, onlyJoinedFilter, onlyOpenFilter, selectedMode, tours]);
-
-  const toggleInlineJoin = (tour: Tournament) => {
-    if (expandedJoinTourId === tour.id) {
-      setExpandedJoinTourId(null);
+  const handleConfirmBooking = async (e: React.FormEvent, scrim: Scrim) => {
+    e.preventDefault();
+    if (submittingId) return;
+    if (!isSignedIn || !player) {
+      await onGoogleSignIn();
       return;
     }
-    setPlayerNameInput(defaultPlayerName);
-    setPlayerUidInput(defaultPlayerUid);
-    setTeamNameInput(defaultTeamName);
-    setPartnerNameInput('');
-    setPartnerUidInput('');
-    setExpandedJoinTourId(tour.id);
-  };
+    const chosenGroup = selectedGroupByScrim[scrim.id];
+    if (!chosenGroup) return;
 
-  const toggleCardTab = (tourId: string, tab: 'teams' | 'results') => {
-    setInlineCardTab((prev) => ({
-      ...prev,
-      [tourId]: prev[tourId] === tab ? null : tab,
-    }));
-  };
-
-  const handleConfirmJoin = async (e: React.FormEvent, tour: Tournament) => {
-    e.preventDefault();
-    if (joiningId) return;
-    const isGroupMatch = isGroupMatchType(tour.type);
-    setJoiningId(tour.id);
+    setSubmittingId(scrim.id);
     try {
-      const record = await onJoinTournament(tour.id, {
-        playerName: playerNameInput,
-        playerInGameUid: playerUidInput,
-        teamName: teamNameInput,
-        ...(isGroupMatch && selectedGroupInput ? {groupNumber: selectedGroupInput} : {}),
-        partnerName: partnerNameInput,
-        partnerInGameUid: partnerUidInput,
+      const joined = await onBookGroup({
+        scrimId: scrim.id,
+        groupNumber: chosenGroup,
+        iglName,
+        teamName,
+        inGameUid: gameUid,
       });
-      if (record) {
-        setExpandedJoinTourId(null);
-        setInlineCardTab((prev) => ({...prev, [tour.id]: 'teams'}));
-        onOpenRoom(record);
+      if (joined) {
+        setExpandedFormScrimId(null);
+        onOpenRoom(joined);
       }
     } finally {
-      setJoiningId(null);
+      setSubmittingId(null);
     }
   };
 
   return (
-    <div className="space-y-5 arena-enter">
-      {/* Compact Header: Matches Only + 3 Matches Free + Download App */}
-      <section
-        aria-labelledby="matches-heading"
-        className="rounded-2xl border border-[#FF6B00]/45 bg-[#0D0F16] p-5 sm:p-6"
-      >
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+    <div className="space-y-6 arena-enter">
+      {/* In-app browser notice (WhatsApp/Instagram/FB) */}
+      {isInAppBrowser && (
+        <div className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-400/45 bg-[#19150B] p-4 sm:flex-row sm:items-center">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-extrabold">
-              <span className="text-[#FF8A3D]">Zero E-Sports Official</span>
-              <span aria-hidden="true" className="text-zinc-600">·</span>
-              <span className="inline-flex items-center gap-1 text-emerald-400">
-                <Flame className="h-3.5 w-3.5" />
-                3 Matches Free
-              </span>
-            </div>
-            <h1
-              id="matches-heading"
-              className="font-display mt-1 text-3xl font-black tracking-wide text-white sm:text-4xl [text-wrap:balance]"
-            >
-              {onlyJoinedFilter
-                ? 'Joined Matches'
-                : selectedMode === 'All'
-                  ? 'All Live Matches'
-                  : `${selectedMode} Matches`}
-            </h1>
-            <p className="mt-1.5 text-xs font-semibold text-zinc-300 sm:text-sm">
-              <span className="font-mono-num font-bold text-white">{arenaSummary.activeMatches}</span>{' '}
-              Matches ·{' '}
-              <span className="font-mono-num font-bold text-emerald-400">{arenaSummary.openSeats}</span>{' '}
-              Seats Left · Total Prize{' '}
-              <span className="font-mono-num font-bold text-amber-300">
-                Rs {arenaSummary.prizePool.toLocaleString('en-PK')}
-              </span>
+            <p className="text-xs font-extrabold text-amber-300">
+              Best Experience: Chrome / Safari
+            </p>
+            <p className="mt-0.5 text-xs text-zinc-200">
+              Group book aur Google login ke liye is link ko Chrome (Android) ya Safari (iPhone) mein kholein.
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => void onCopy(window.location.href, 'Website Link')}
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-400 px-4 py-2 text-xs font-extrabold text-[#1A1205]"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Copy Link
+          </button>
+        </div>
+      )}
 
-          <div className="shrink-0">
+      {/* Clean Hero Banner */}
+      <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-[#101219]">
+        <img
+          src={SCRIMS_HERO_IMAGE_URL}
+          alt="Zero E-Sports Daily Scrims Lobby"
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 h-full w-full object-cover opacity-35"
+        />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#08090D] via-[#08090D]/85 to-[#08090D]/45" />
+
+        <div className="relative z-10 flex flex-col justify-between gap-5 p-6 sm:p-8 lg:flex-row lg:items-end">
+          <div className="max-w-2xl">
+            <p className="text-xs font-bold tracking-wide text-[#FF8A3D]">
+              Zero E-Sports Official · 12 Groups Per Scrim
+            </p>
+            <h1 className="font-display mt-1.5 text-4xl font-black leading-none tracking-wide text-white sm:text-5xl [text-wrap:balance]">
+              Daily Scrims
+            </h1>
+            <p className="mt-2.5 text-sm font-medium leading-relaxed text-zinc-200 sm:text-base">
+              Har scrim mein 1st se 12th Group tak slots hain. Apna khali group chunein, IGL Name aur Team Name darj karein — 12 groups complete hotay hi lobby auto-close ho jati hai.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-bold text-zinc-300">
+              <span>
+                <span className="font-mono-num text-white">{stats.total}</span> Scrims
+              </span>
+              <span aria-hidden="true" className="text-zinc-600">
+                ·
+              </span>
+              <span>
+                <span className="font-mono-num text-emerald-400">{stats.openGroups}</span> Open Groups
+              </span>
+              {stats.liveCount > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-zinc-600">
+                    ·
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-amber-300">
+                    <Radio className="h-3.5 w-3.5" />
+                    {stats.liveCount} Live
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <a
+              href={buildWhatsAppUrl(siteSettings.whatsappPrimary)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-[#041812] transition-colors hover:bg-emerald-400"
+            >
+              <MessageCircle className="h-4 w-4" />
+              WhatsApp {formatPhoneDisplay(siteSettings.whatsappPrimary)}
+            </a>
             <PWAInstallButton variant="compact" />
           </div>
         </div>
+      </section>
 
-        {/* Simple Mode Filter Bar */}
-        <div className="mt-4 flex items-center gap-2 overflow-x-auto border-t border-white/10 pt-4 pb-1">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedMode('All');
-              setOnlyJoinedFilter(false);
-              setOnlyOpenFilter(false);
-            }}
-            className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 text-xs font-extrabold transition-colors ${
-              selectedMode === 'All' && !onlyJoinedFilter && !onlyOpenFilter
-                ? 'border-[#FF6B00] bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] text-white'
-                : 'border-white/10 bg-[#151822] text-zinc-300 hover:border-white/25 hover:text-white'
-            }`}
+      {/* Secondary WhatsApp bar if configured by Owner */}
+      {siteSettings.whatsappSecondary && (
+        <div className="flex flex-col justify-between gap-2 rounded-xl border border-white/10 bg-[#11131A] px-4 py-3 text-xs sm:flex-row sm:items-center">
+          <p className="font-semibold text-zinc-300">
+            {siteSettings.whatsappSecondaryLabel || 'Admin 2 Support'}:{' '}
+            <span className="font-mono-num font-bold text-emerald-400">
+              {formatPhoneDisplay(siteSettings.whatsappSecondary)}
+            </span>
+          </p>
+          <a
+            href={buildWhatsAppUrl(siteSettings.whatsappSecondary)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 font-bold text-emerald-300 hover:bg-emerald-500/25"
           >
-            All ({tours.length})
-          </button>
+            <MessageCircle className="h-3.5 w-3.5" />
+            Message Admin 2
+          </a>
+        </div>
+      )}
 
-          {ARENA_MODES.map((mode) => {
-            const active = selectedMode === mode.id && !onlyJoinedFilter;
-            const liveCount = modeCounts.get(mode.id) ?? 0;
+      {/* Interactive Filter Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          {(
+            [
+              {id: 'all', label: `All Scrims (${stats.total})`},
+              {id: 'open', label: `Open (${stats.openCount})`},
+              {id: 'live', label: `Live (${stats.liveCount})`},
+              ...(isSignedIn
+                ? [{id: 'joined' as const, label: `My Groups (${joinedMap.size})`}]
+                : []),
+            ] as const
+          ).map((tab) => {
+            const active = filter === tab.id;
             return (
               <button
-                key={mode.id}
+                key={tab.id}
                 type="button"
-                onClick={() => {
-                  setOnlyJoinedFilter(false);
-                  setSelectedMode((prev) => (prev === mode.id ? 'All' : mode.id));
-                }}
-                className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 text-xs font-extrabold transition-colors ${
+                onClick={() => setFilter(tab.id)}
+                className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 py-2 text-xs font-extrabold transition-colors ${
                   active
                     ? 'border-[#FF6B00] bg-[#FF6B00] text-white'
-                    : 'border-white/10 bg-[#151822] text-zinc-300 hover:border-white/25 hover:text-white'
+                    : 'border-white/10 bg-[#11131A] text-zinc-300 hover:border-white/25 hover:text-white'
                 }`}
               >
-                {mode.title}
-                {liveCount > 0 ? ` (${liveCount})` : ''}
+                {tab.label}
               </button>
             );
           })}
-
-          {openMatchesCount > 0 && openMatchesCount < tours.length && (
-            <button
-              type="button"
-              onClick={() => {
-                setOnlyOpenFilter((prev) => !prev);
-                setOnlyJoinedFilter(false);
-              }}
-              className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 text-xs font-extrabold transition-colors ${
-                onlyOpenFilter
-                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
-                  : 'border-white/10 bg-[#151822] text-zinc-300 hover:border-emerald-400/50'
-              }`}
-            >
-              Open ({openMatchesCount})
-            </button>
-          )}
-
-          {myJoinedCount > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setOnlyJoinedFilter((prev) => !prev);
-                setOnlyOpenFilter(false);
-              }}
-              className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-4 text-xs font-extrabold transition-colors ${
-                onlyJoinedFilter
-                  ? 'border-emerald-400 bg-emerald-500 text-[#051811]'
-                  : 'border-emerald-500/35 bg-[#101815] text-emerald-300 hover:border-emerald-400'
-              }`}
-            >
-              My Matches ({myJoinedCount})
-            </button>
-          )}
         </div>
-      </section>
+      </div>
 
-      {/* Pure Matches Grid */}
-      {filteredTours.length === 0 ? (
-        <div className="rounded-2xl border border-white/10 bg-[#0D0F16] p-10 text-center">
+      {/* Daily Scrims List */}
+      {!scrimsLoaded ? (
+        <div className="rounded-2xl border border-white/10 bg-[#11131A] p-10 text-center">
+          <p className="font-display text-2xl font-bold text-white">Loading Daily Scrims...</p>
+          <p className="mt-1 text-xs text-zinc-400">12-Group slot sheet sync ho raha hai.</p>
+        </div>
+      ) : filteredScrims.length === 0 ? (
+        <div className="rounded-2xl border border-white/10 bg-[#11131A] p-10 text-center">
           <Trophy className="mx-auto h-10 w-10 text-zinc-600" />
           <p className="mt-3 text-base font-extrabold text-white">
-            {tours.length === 0
-              ? 'Abhi koi match nahi hai'
-              : onlyJoinedFilter
-                ? 'Aapne abhi koi match join nahi kiya'
-                : onlyOpenFilter
-                  ? 'Abhi koi khali seat wala match nahi hai'
-                  : `${selectedMode} mein abhi koi match nahi hai`}
+            {scrims.length === 0
+              ? 'Abhi koi Daily Scrim schedule nahi hai'
+              : filter === 'joined'
+                ? 'Aapne abhi koi group book nahi kiya'
+                : 'Is filter mein koi scrim nahi mila'}
           </p>
-          <p className="mt-1 text-xs font-medium text-zinc-400">
-            {tours.length === 0
-              ? 'Admin naya match banayega to yahan foran show hoga.'
-              : 'Dusre modes dekhne ke liye All button dabayein.'}
+          <p className="mt-1 text-xs text-zinc-400">
+            {scrims.length === 0
+              ? 'Owner ya Admin 2 panel se naya Daily Scrim banate hi yahan live show hoga.'
+              : 'Saare scrims dekhne ke liye All Scrims dabayein.'}
           </p>
-          {(selectedMode !== 'All' || onlyJoinedFilter || onlyOpenFilter) && (
+          {filter !== 'all' && (
             <button
               type="button"
-              onClick={() => {
-                setSelectedMode('All');
-                setOnlyJoinedFilter(false);
-                setOnlyOpenFilter(false);
-              }}
-              className="mt-4 min-h-[44px] whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-extrabold text-white"
+              onClick={() => setFilter('all')}
+              className="mt-4 min-h-[42px] rounded-xl bg-[#FF6B00] px-5 py-2 text-xs font-extrabold text-white"
             >
-              Show All Matches
+              Show All Scrims
             </button>
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {filteredTours.map((tour) => {
-            const joined = joinedMap.get(tour.id);
-            const tourStatus = tour.status || 'open';
-            const isLeague = tour.type === 'League Room';
-            const isScrim = tour.type === 'Scrim' || tour.type === 'Daily Scrims';
-            const isGroupMatch = isGroupMatchType(tour.type);
-            const effectiveSlotsTotal = isGroupMatch
-              ? Math.min(GROUP_MATCH_MAX_SLOTS, tour.slotsTotal)
-              : tour.slotsTotal;
-            const isFull = tour.slotsFilled >= effectiveSlotsTotal;
-            const isClosed = tourStatus === 'closed';
-            const isLive = tourStatus === 'live';
-            const isEnded = tourStatus === 'ended';
-            const isJoinBlocked = isFull || isClosed || isLive || isEnded;
-            const seatsLeft = Math.max(0, effectiveSlotsTotal - tour.slotsFilled);
-            const fillPercent =
-              effectiveSlotsTotal > 0
-                ? Math.min(100, Math.round((tour.slotsFilled / effectiveSlotsTotal) * 100))
-                : 0;
-            const isBr = tour.type === 'BR' || tour.type === 'BR Duo';
-            const isDuoMode = tour.type === 'BR Duo' || tour.type === 'Duo';
-            const brPerKill = isBr ? tour.perKill ?? DEFAULT_BR_PER_KILL : 0;
-            const hasRankPrizes = isBr || isGroupMatch;
-            const maxPosCount = isGroupMatch ? GROUP_MATCH_MAX_SLOTS : 20;
-            const rawPositions =
-              tour.positionPrizes !== undefined
-                ? tour.positionPrizes.slice(0, maxPosCount)
-                : isBr
-                  ? DEFAULT_BR_POSITIONS.slice(0, 10)
-                  : [];
-            const activeBrPositions = rawPositions
-              .map((amt, idx) => ({rank: idx + 1, amt: Number(amt) || 0}))
-              .filter((p) => p.amt > 0);
-            const isInlineOpen = expandedJoinTourId === tour.id && !joined && !isJoinBlocked;
-            const activeTab = inlineCardTab[tour.id] ?? null;
+        <div className="space-y-6">
+          {filteredScrims.map((scrim) => {
+            const joined = joinedMap.get(scrim.id);
+            const isFull = scrim.slotsFilled >= SCRIM_MAX_GROUPS;
+            const isClosed = scrim.status === 'closed';
+            const isLive = scrim.status === 'live';
+            const isEnded = scrim.status === 'ended';
+            const canBook = !joined && !isFull && !isClosed && !isLive && !isEnded;
+            const isFormOpen = expandedFormScrimId === scrim.id && canBook;
+            const selectedGroup = selectedGroupByScrim[scrim.id] || null;
+            const fillPct = Math.min(100, Math.round((scrim.slotsFilled / SCRIM_MAX_GROUPS) * 100));
+            const resultsOpen = Boolean(resultsOpenByScrim[scrim.id]);
 
             return (
               <article
-                key={tour.id}
-                className={`flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border p-5 transition-colors ${
+                key={scrim.id}
+                className={`overflow-hidden rounded-2xl border p-5 sm:p-6 ${
                   isLive
-                    ? 'border-emerald-400/60 bg-[#0D1614]'
+                    ? 'border-emerald-400/55 bg-[#0E1513]'
                     : joined
-                      ? 'border-emerald-500/45 bg-[#0D1513]'
-                      : isLeague
-                        ? 'border-amber-400/45 bg-[#12110C]'
-                        : isScrim
-                          ? 'border-sky-400/40 bg-[#0D1219]'
-                          : 'border-white/15 bg-[#0E1017] hover:border-[#FF6B00]/65'
+                      ? 'border-emerald-500/40 bg-[#0F1415]'
+                      : 'border-white/10 bg-[#11131A]'
                 }`}
               >
-                <div>
-                  {/* Status + Seat Count Line */}
-                  <div className="flex items-center justify-between gap-2 text-xs font-extrabold">
-                    {isLive ? (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
-                        <Radio className="h-4 w-4" />
-                        Live Now
-                      </span>
-                    ) : isClosed ? (
-                      <span className="inline-flex items-center gap-1.5 text-red-400">
-                        <Lock className="h-4 w-4" />
-                        Closed
-                      </span>
-                    ) : isEnded ? (
-                      <span className="inline-flex items-center gap-1.5 text-zinc-400">
-                        <Trophy className="h-4 w-4" />
-                        Completed
-                      </span>
-                    ) : joined ? (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
-                        <CheckCircle2 className="h-4 w-4" />
-                        {tour.roomId ? 'Joined · Room Ready' : 'Joined'}
-                      </span>
-                    ) : isFull ? (
-                      <span className="text-red-400">Full</span>
-                    ) : (
-                      <span className="text-emerald-400">Open · Join Now</span>
-                    )}
-
-                    <span className="font-mono-num text-zinc-200">
-                      {tour.slotsFilled}/{effectiveSlotsTotal}{' '}
-                      {isGroupMatch ? 'Groups' : isDuoMode ? 'Duos' : 'Seats'}
-                    </span>
-                  </div>
-
-                  {/* Match Title & Time */}
-                  <h2 className="font-display mt-2 text-2xl font-extrabold tracking-wide text-white sm:text-[26px]">
-                    {tour.name}
-                  </h2>
-                  <p className="mt-0.5 text-xs font-semibold text-zinc-300">
-                    {tour.type} · {tour.time} · {tour.platform}
-                    {isGroupMatch ? ' · 1 IGL = 1 Group' : ''}
-                  </p>
-
-                  {/* Seat / Group Progress Bar */}
-                  <div className="mt-3.5 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs font-bold">
-                      <span className={seatsLeft > 0 ? 'text-zinc-300' : 'text-red-400'}>
-                        {seatsLeft > 0
-                          ? isGroupMatch
-                            ? `${seatsLeft} Groups Khali`
-                            : `${seatsLeft} Seats Khali`
-                          : isGroupMatch
-                            ? '12 Groups Full · Closed'
-                            : 'Room Full'}
-                      </span>
-                      <span className="font-mono-num text-amber-300">{fillPercent}%</span>
-                    </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#1C202C]">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          isFull
-                            ? 'bg-red-500'
-                            : 'bg-gradient-to-r from-[#FF7A00] via-amber-400 to-emerald-400'
-                        }`}
-                        style={{width: `${fillPercent}%`}}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Simple 3-Number Strip: Entry | Prize | Per Kill */}
-                  <div
-                    className={`mt-4 grid gap-3 border-y border-white/10 py-3.5 ${
-                      isBr && brPerKill > 0 ? 'grid-cols-3' : 'grid-cols-2'
-                    }`}
-                  >
-                    <div>
-                      <span className="block text-[11px] font-semibold text-zinc-400">
-                        Entry Fee
-                      </span>
-                      <span className="font-mono-num text-xl font-black text-white">
-                        {tour.entry === 0 ? 'FREE' : `${tour.entry} Tok`}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[11px] font-semibold text-zinc-400">
-                        Total Prize
-                      </span>
-                      <span className="font-mono-num text-xl font-black text-amber-300">
-                        Rs {tour.prize}
-                      </span>
-                    </div>
-                    {isBr && brPerKill > 0 && (
-                      <div>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-400">
-                          <Crosshair className="h-3 w-3 text-emerald-400" />
-                          Per Kill
+                {/* Header Row */}
+                <div className="flex flex-col justify-between gap-4 border-b border-white/10 pb-4 sm:flex-row sm:items-start">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-bold">
+                      {isLive ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-400">
+                          <Radio className="h-3.5 w-3.5" />
+                          Live Now
                         </span>
-                        <span className="font-mono-num block text-xl font-black text-emerald-400">
-                          Rs {brPerKill}
+                      ) : isClosed || (isFull && !isEnded) ? (
+                        <span className="inline-flex items-center gap-1 text-red-400">
+                          <Lock className="h-3.5 w-3.5" />
+                          Closed · 12/12 Full
                         </span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Rank Prize Breakdown (Compact) */}
-                  {hasRankPrizes && activeBrPositions.length > 0 && (
-                    <p className="mt-3 text-[11px] font-semibold leading-relaxed text-zinc-300">
-                      <span className="font-bold text-amber-300">
-                        {isGroupMatch ? 'Group Position Prize: ' : 'Rank Prize: '}
-                      </span>
-                      {activeBrPositions.slice(0, 5).map((pos, idx) => (
-                        <React.Fragment key={`${tour.id}-p-${pos.rank}`}>
-                          {idx > 0 ? ' · ' : ''}
-                          <span className="font-mono-num">
-                            #{pos.rank} Rs {pos.amt}
-                          </span>
-                        </React.Fragment>
-                      ))}
-                      {activeBrPositions.length > 5
-                        ? ` · +${activeBrPositions.length - 5} more`
-                        : ''}
-                    </p>
-                  )}
-
-                  {/* Joined Room Credentials */}
-                  {joined && (
-                    <div className="mt-3 space-y-2 rounded-xl border border-emerald-500/35 bg-[#12191A] p-3 text-xs">
-                      <div className="space-y-0.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          {joined.teamName && (
-                            <p className="flex items-center gap-1 font-extrabold text-sky-300">
-                              <Shield className="h-3.5 w-3.5 shrink-0" />
-                              Team: {joined.teamName}
-                            </p>
-                          )}
-                          {joined.groupNumber && (
-                            <span className="font-mono-num rounded-md bg-[#FF6B00]/20 px-2 py-0.5 text-[10px] font-black text-amber-300">
-                              Group {joined.groupNumber}
-                            </span>
-                          )}
-                        </div>
-                        <p className="font-bold text-white">
-                          {joined.groupNumber || isGroupMatch ? 'IGL' : 'IGN'}: {joined.playerName}
-                          {joined.playerInGameUid ? (
-                            <span className="font-mono-num text-amber-300">
-                              {' '}· UID {joined.playerInGameUid}
-                            </span>
-                          ) : null}
-                        </p>
-                      </div>
-
-                      {tour.roomId && tour.roomPass ? (
-                        <div className="grid grid-cols-2 gap-2 border-t border-white/10 pt-2">
-                          <button
-                            type="button"
-                            onClick={() => void onCopy(tour.roomId, 'Room ID')}
-                            className="flex items-center justify-between gap-1 rounded-lg border border-white/10 bg-[#0D0F16] px-2.5 py-1.5 text-left hover:border-[#FF6B00]"
-                          >
-                            <div className="min-w-0">
-                              <span className="block text-[10px] font-bold text-zinc-400">
-                                Room ID
-                              </span>
-                              <span className="font-mono-num block truncate font-extrabold text-white">
-                                {tour.roomId}
-                              </span>
-                            </div>
-                            <Copy className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void onCopy(tour.roomPass, 'Room Password')}
-                            className="flex items-center justify-between gap-1 rounded-lg border border-white/10 bg-[#0D0F16] px-2.5 py-1.5 text-left hover:border-[#FF6B00]"
-                          >
-                            <div className="min-w-0">
-                              <span className="block text-[10px] font-bold text-zinc-400">
-                                Password
-                              </span>
-                              <span className="font-mono-num block truncate font-extrabold text-amber-300">
-                                {tour.roomPass}
-                              </span>
-                            </div>
-                            <Copy className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                          </button>
-                        </div>
+                      ) : isEnded ? (
+                        <span className="inline-flex items-center gap-1 text-zinc-400">
+                          <Trophy className="h-3.5 w-3.5" />
+                          Completed
+                        </span>
                       ) : (
-                        <p className="border-t border-white/10 pt-1.5 text-[11px] font-bold text-amber-300">
-                          Room ID &amp; Password match se pehle yahan aa jayega
-                        </p>
+                        <span className="text-emerald-400">Open for Booking</span>
+                      )}
+                      <span aria-hidden="true" className="text-zinc-600">
+                        ·
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-zinc-300">
+                        <Clock className="h-3.5 w-3.5 text-zinc-400" />
+                        {scrim.time}
+                      </span>
+                      <span aria-hidden="true" className="text-zinc-600">
+                        ·
+                      </span>
+                      <span className="text-zinc-300">{scrim.platform}</span>
+                      {scrim.entry === 0 ? (
+                        <>
+                          <span aria-hidden="true" className="text-zinc-600">
+                            ·
+                          </span>
+                          <span className="text-amber-300">FREE Entry</span>
+                        </>
+                      ) : (
+                        <>
+                          <span aria-hidden="true" className="text-zinc-600">
+                            ·
+                          </span>
+                          <span className="font-mono-num text-amber-300">
+                            Entry {scrim.entry}
+                          </span>
+                        </>
+                      )}
+                      {scrim.prize > 0 && (
+                        <>
+                          <span aria-hidden="true" className="text-zinc-600">
+                            ·
+                          </span>
+                          <span className="font-mono-num text-emerald-400">
+                            Prize Rs {scrim.prize}
+                          </span>
+                        </>
                       )}
                     </div>
-                  )}
 
-                  {/* Simple Countdown Line */}
-                  <div className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-zinc-300">
-                    <Clock className="h-3.5 w-3.5 text-zinc-400" />
-                    {isLive ? (
-                      <span className="font-bold text-emerald-400">
-                        Match Start Ho Chuka Hai
-                      </span>
-                    ) : isEnded ? (
-                      <span className="text-zinc-400">Match Khatam</span>
-                    ) : (
-                      <>
-                        <span>Starts in</span>
-                        <span className="font-mono-num font-bold text-white">
-                          {formatCountdown(tour.countdownSec)}
-                        </span>
-                      </>
+                    <h2 className="font-display mt-1.5 text-2xl font-black tracking-wide text-white sm:text-3xl">
+                      {scrim.name}
+                    </h2>
+                  </div>
+
+                  {/* Primary Action */}
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {joined ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenRoom(joined)}
+                        className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-extrabold text-[#041812] hover:bg-emerald-400"
+                      >
+                        <KeyRound className="h-4 w-4" />
+                        {scrim.roomId ? 'View Room ID & Pass' : `${getGroupLabel(joined.groupNumber || 1)} Booked`}
+                      </button>
+                    ) : canBook ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isFormOpen ? setExpandedFormScrimId(null) : openBookingFor(scrim)
+                        }
+                        className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-[#FF6B00]/20 hover:brightness-110"
+                      >
+                        {isFormOpen ? 'Cancel Booking' : 'Book Open Group'}
+                      </button>
+                    ) : null}
+
+                    {scrim.results.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setResultsOpenByScrim((prev) => ({
+                            ...prev,
+                            [scrim.id]: !prev[scrim.id],
+                          }))
+                        }
+                        className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-2.5 text-xs font-extrabold text-amber-300 hover:bg-amber-500/20"
+                      >
+                        <Trophy className="h-4 w-4" />
+                        {resultsOpen ? 'Hide Results' : 'Results'}
+                      </button>
                     )}
                   </div>
                 </div>
 
-                {/* Inline Participate Form */}
-                {isInlineOpen && (
+                {/* Progress Bar */}
+                <div className="mt-4 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span className="text-zinc-300">
+                      {isFull
+                        ? 'All 12 Groups Filled · Closed'
+                        : `${SCRIM_MAX_GROUPS - scrim.slotsFilled} Groups Available`}
+                    </span>
+                    <span className="font-mono-num text-amber-300">
+                      {scrim.slotsFilled}/{SCRIM_MAX_GROUPS} Groups ({fillPct}%)
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[#1C202C]">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        isFull ? 'bg-red-500' : 'bg-gradient-to-r from-[#FF7A00] to-emerald-400'
+                      }`}
+                      style={{width: `${fillPct}%`}}
+                    />
+                  </div>
+                </div>
+
+                {/* Joined Player Room Credentials */}
+                {joined && (
+                  <div className="mt-4 rounded-xl border border-emerald-500/35 bg-[#121B18] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-extrabold text-emerald-400">
+                        <CheckCircle2 className="h-4 w-4" />
+                        Your Slot: {getGroupLabel(joined.groupNumber || 1)}
+                      </span>
+                      <span className="font-bold text-white">
+                        {joined.teamName} · IGL: {joined.playerName}
+                      </span>
+                    </div>
+                    {scrim.roomId && scrim.roomPass ? (
+                      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() => void onCopy(scrim.roomId, 'Room ID')}
+                          className="flex min-h-[44px] items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0D0F16] px-3 py-2 text-left hover:border-[#FF6B00]"
+                        >
+                          <div>
+                            <span className="block text-[10px] font-bold text-zinc-400">
+                              Room ID
+                            </span>
+                            <span className="font-mono-num text-sm font-black text-white">
+                              {scrim.roomId}
+                            </span>
+                          </div>
+                          <Copy className="h-4 w-4 text-zinc-400" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onCopy(scrim.roomPass, 'Room Password')}
+                          className="flex min-h-[44px] items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0D0F16] px-3 py-2 text-left hover:border-[#FF6B00]"
+                        >
+                          <div>
+                            <span className="block text-[10px] font-bold text-zinc-400">
+                              Password
+                            </span>
+                            <span className="font-mono-num text-sm font-black text-amber-300">
+                              {scrim.roomPass}
+                            </span>
+                          </div>
+                          <Copy className="h-4 w-4 text-zinc-400" />
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-xs font-medium text-amber-300">
+                        Room ID aur Password match start hone se pehle yahan show hoga.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Inline Group Booking Form */}
+                {isFormOpen && (
                   <form
-                    onSubmit={(e) => void handleConfirmJoin(e, tour)}
-                    className="mt-4 space-y-3 rounded-xl border border-[#FF6B00]/55 bg-[#151823] p-4"
+                    onSubmit={(e) => void handleConfirmBooking(e, scrim)}
+                    className="mt-5 space-y-3.5 rounded-xl border border-[#FF6B00]/55 bg-[#161923] p-4 sm:p-5"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2">
                       <div>
-                        <p className="text-xs font-extrabold text-amber-300">
-                          {isGroupMatch
-                            ? 'IGL Name, Team Name aur Group (1–12) Chunein'
-                            : 'Apna IGN aur Team Name Dalein'}
+                        <p className="text-sm font-extrabold text-amber-300">
+                          {selectedGroup
+                            ? `Booking ${getGroupLabel(selectedGroup)}`
+                            : 'Neeche 1st se 12th Group mein se koi khali group chunein'}
                         </p>
-                        <p className="text-[11px] text-zinc-400">
-                          {isGroupMatch
-                            ? '1 IGL = 1 Group · 12 Groups complete hone par auto-close'
-                            : 'Ek Team Name se sirf 1 banda join kar sakta hai'}
+                        <p className="mt-0.5 text-xs text-zinc-400">
+                          1 IGL = 1 Group · Unique Team Name zaroori hai
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setExpandedJoinTourId(null)}
-                        aria-label="Close entry form"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#0D0F16] text-zinc-300 hover:text-white"
+                        onClick={() => setExpandedFormScrimId(null)}
+                        aria-label="Close booking form"
+                        className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-white/10 bg-[#0E1017] text-zinc-300 hover:text-white"
                       >
                         <X className="h-4 w-4" />
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <div>
                         <label
-                          htmlFor={`join-name-${tour.id}`}
-                          className="block text-[11px] font-bold text-zinc-200"
+                          htmlFor={`igl-${scrim.id}`}
+                          className="block text-xs font-bold text-zinc-200"
                         >
-                          {isGroupMatch ? 'IGL Name (Leader)' : 'IGN (Game Name)'}
+                          IGL Name (Leader)
                         </label>
                         <input
-                          id={`join-name-${tour.id}`}
+                          id={`igl-${scrim.id}`}
                           type="text"
                           required
-                          autoFocus
-                          value={playerNameInput}
-                          onChange={(e) => setPlayerNameInput(e.target.value)}
-                          placeholder={isGroupMatch ? 'Apna IGL Name' : 'Apna Game Name'}
-                          className="mt-1 min-h-[42px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3 py-2 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
+                          value={iglName}
+                          onChange={(e) => setIglName(e.target.value)}
+                          placeholder="Apna IGL Name"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3.5 py-2 text-base font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none sm:text-sm"
                         />
                       </div>
 
                       <div>
                         <label
-                          htmlFor={`join-team-${tour.id}`}
-                          className="block text-[11px] font-bold text-sky-300"
+                          htmlFor={`team-${scrim.id}`}
+                          className="block text-xs font-bold text-sky-300"
                         >
-                          Team Name (Unique)
+                          Team Name
                         </label>
                         <input
-                          id={`join-team-${tour.id}`}
+                          id={`team-${scrim.id}`}
                           type="text"
                           required
-                          value={teamNameInput}
-                          onChange={(e) => setTeamNameInput(e.target.value)}
+                          value={teamName}
+                          onChange={(e) => setTeamName(e.target.value)}
                           placeholder="e.g. Zero Squad"
-                          className="mt-1 min-h-[42px] w-full rounded-xl border border-sky-400/40 bg-[#0D0F16] px-3 py-2 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none"
+                          className="mt-1 min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3.5 py-2 text-base font-semibold text-white placeholder:text-zinc-500 focus:border-sky-400 focus:outline-none sm:text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`uid-${scrim.id}`}
+                          className="block text-xs font-bold text-amber-300"
+                        >
+                          Free Fire UID
+                        </label>
+                        <input
+                          id={`uid-${scrim.id}`}
+                          type="text"
+                          required
+                          value={gameUid}
+                          onChange={(e) => setGameUid(e.target.value)}
+                          placeholder="e.g. 512098441"
+                          className="font-mono-num mt-1 min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3.5 py-2 text-base font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none sm:text-sm"
                         />
                       </div>
                     </div>
-
-                    {isGroupMatch && (
-                      <div className="space-y-2 rounded-xl border border-[#FF6B00]/35 bg-[#0D0F16] p-3">
-                        <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold">
-                          <span className="text-amber-300">
-                            Select Group (1 se 12 Positions)
-                          </span>
-                          <span className="font-mono-num text-emerald-400">
-                            {loadingGroups
-                              ? 'Loading...'
-                              : `${Math.max(0, GROUP_MATCH_MAX_SLOTS - Object.keys(takenGroupsMap).length)} Open`}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
-                          {Array.from({length: GROUP_MATCH_MAX_SLOTS}, (_, i) => i + 1).map(
-                            (groupNum) => {
-                              const takenBy = takenGroupsMap[groupNum];
-                              const isSelected = selectedGroupInput === groupNum && !takenBy;
-                              return (
-                                <button
-                                  key={`pick-g-${tour.id}-${groupNum}`}
-                                  type="button"
-                                  disabled={Boolean(takenBy)}
-                                  onClick={() => setSelectedGroupInput(groupNum)}
-                                  className={`flex min-h-[44px] flex-col items-center justify-center rounded-lg border px-1.5 py-1 text-center transition-colors ${
-                                    takenBy
-                                      ? 'cursor-not-allowed border-red-500/25 bg-[#1B1214] text-zinc-500'
-                                      : isSelected
-                                        ? 'border-[#FF6B00] bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] text-white'
-                                        : 'border-white/15 bg-[#151822] text-zinc-200 hover:border-emerald-400/60'
-                                  }`}
-                                >
-                                  <span className="font-mono-num text-[11px] font-black leading-none">
-                                    G{groupNum}
-                                  </span>
-                                  <span
-                                    className={`mt-0.5 max-w-full truncate text-[9px] font-bold leading-none ${
-                                      takenBy
-                                        ? 'text-red-400'
-                                        : isSelected
-                                          ? 'text-white/95'
-                                          : 'text-emerald-400'
-                                    }`}
-                                  >
-                                    {takenBy ? 'Taken' : 'Open'}
-                                  </span>
-                                </button>
-                              );
-                            },
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <label
-                        htmlFor={`join-uid-${tour.id}`}
-                        className="block text-[11px] font-bold text-amber-300"
-                      >
-                        Game UID
-                      </label>
-                      <input
-                        id={`join-uid-${tour.id}`}
-                        type="text"
-                        required
-                        value={playerUidInput}
-                        onChange={(e) => setPlayerUidInput(e.target.value)}
-                        placeholder="e.g. 512098441"
-                        className="font-mono-num mt-1 min-h-[42px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3 py-2 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
-                      />
-                    </div>
-
-                    {isDuoMode && (
-                      <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-emerald-500/35 bg-[#0D0F16] p-3 sm:grid-cols-2">
-                        <div>
-                          <label
-                            htmlFor={`join-partner-name-${tour.id}`}
-                            className="block text-[11px] font-bold text-emerald-300"
-                          >
-                            Partner Name
-                          </label>
-                          <input
-                            id={`join-partner-name-${tour.id}`}
-                            type="text"
-                            required
-                            value={partnerNameInput}
-                            onChange={(e) => setPartnerNameInput(e.target.value)}
-                            placeholder="Partner Game Name"
-                            className="mt-1 min-h-[40px] w-full rounded-lg border border-white/15 bg-[#151823] px-3 py-1.5 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-emerald-400 focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label
-                            htmlFor={`join-partner-uid-${tour.id}`}
-                            className="block text-[11px] font-bold text-emerald-300"
-                          >
-                            Partner UID
-                          </label>
-                          <input
-                            id={`join-partner-uid-${tour.id}`}
-                            type="text"
-                            required
-                            value={partnerUidInput}
-                            onChange={(e) => setPartnerUidInput(e.target.value)}
-                            placeholder="Partner Game UID"
-                            className="font-mono-num mt-1 min-h-[40px] w-full rounded-lg border border-white/15 bg-[#151823] px-3 py-1.5 text-sm font-semibold text-white placeholder:text-zinc-500 focus:border-emerald-400 focus:outline-none"
-                          />
-                        </div>
-                      </div>
-                    )}
 
                     <button
                       type="submit"
-                      disabled={
-                        joiningId === tour.id ||
-                        (isGroupMatch && !selectedGroupInput)
-                      }
-                      className="min-h-[46px] w-full whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-4 py-2 text-xs font-extrabold text-white shadow-lg shadow-[#FF6B00]/20 disabled:opacity-60"
+                      disabled={submittingId === scrim.id || (isSignedIn && !selectedGroup)}
+                      className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-[#FF6B00]/20 hover:brightness-110 disabled:opacity-60"
                     >
-                      {joiningId === tour.id
-                        ? 'Joining...'
-                        : isGroupMatch && selectedGroupInput
-                          ? tour.entry === 0
-                            ? `Confirm Group ${selectedGroupInput} (FREE)`
-                            : `Confirm Group ${selectedGroupInput} (${tour.entry} Tokens)`
-                          : tour.entry === 0
-                            ? 'Confirm Participate (FREE)'
-                            : `Confirm Participate (${tour.entry} Tokens)`}
+                      {!isSignedIn ? (
+                        <>
+                          <Shield className="h-4 w-4" />
+                          Sign in with Google &amp; Book {selectedGroup ? getGroupLabel(selectedGroup) : 'Group'}
+                        </>
+                      ) : submittingId === scrim.id ? (
+                        'Booking Group...'
+                      ) : selectedGroup ? (
+                        `Confirm ${getGroupLabel(selectedGroup)}`
+                      ) : (
+                        'Select an Open Group Below'
+                      )}
                     </button>
                   </form>
                 )}
 
-                {/* Action Buttons */}
-                <div className="mt-4 space-y-2">
-                  {joined ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenRoom(joined)}
-                      className="min-h-[46px] w-full whitespace-nowrap rounded-xl border border-emerald-400/60 bg-emerald-500/20 px-4 py-2.5 text-sm font-extrabold text-emerald-300 transition-colors hover:bg-emerald-500/30"
-                    >
-                      {tour.roomId ? 'Open Room ID & Password' : 'Joined · Room Coming Soon'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isJoinBlocked || joiningId === tour.id}
-                      onClick={() => toggleInlineJoin(tour)}
-                      className="min-h-[48px] w-full whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-sm font-extrabold text-white shadow-lg shadow-[#FF6B00]/25 transition-transform hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:bg-none disabled:text-zinc-400 disabled:shadow-none"
-                    >
-                      {joiningId === tour.id
-                        ? 'Joining...'
-                        : isInlineOpen
-                          ? 'Cancel'
-                          : isLive
-                            ? 'Match Live'
-                            : isClosed || (isGroupMatch && isFull)
-                              ? isGroupMatch
-                                ? '12 Groups Full · Closed'
-                                : 'Registration Closed'
-                              : isFull
-                                ? 'Room Full'
-                                : isGroupMatch
-                                  ? tour.entry === 0
-                                    ? 'Join Group (FREE)'
-                                    : `Join Group (${tour.entry} Tokens)`
-                                  : tour.entry === 0
-                                    ? 'Participate (FREE)'
-                                    : `Participate (${tour.entry} Tokens)`}
-                    </button>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => toggleCardTab(tour.id, 'teams')}
-                      className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-extrabold transition-colors ${
-                        activeTab === 'teams'
-                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                          : 'border-white/10 bg-[#151822] text-zinc-200 hover:border-sky-400/60 hover:text-sky-200'
-                      }`}
-                    >
-                      <Users className="h-3.5 w-3.5 shrink-0" />
-                      {isGroupMatch
-                        ? `Groups (${tour.slotsFilled}/${effectiveSlotsTotal})`
-                        : `Teams (${tour.slotsFilled})`}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleCardTab(tour.id, 'results')}
-                      className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-extrabold transition-colors ${
-                        activeTab === 'results'
-                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                          : 'border-white/10 bg-[#151822] text-zinc-200 hover:border-amber-400/60 hover:text-amber-200'
-                      }`}
-                    >
-                      <Trophy className="h-3.5 w-3.5 shrink-0" />
-                      Result ({tour.results?.length || 0})
-                    </button>
+                {/* Published Results Table (with optional Kills) */}
+                {resultsOpen && scrim.results.length > 0 && (
+                  <div className="mt-5 overflow-x-auto rounded-xl border border-amber-400/35 bg-[#15130E] p-4">
+                    <p className="mb-3 text-xs font-extrabold text-amber-300">
+                      Published Scrim Results
+                    </p>
+                    <table className="w-full min-w-[360px] text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-white/10 text-[11px] font-bold text-zinc-400">
+                          <th className="py-2 pr-3">Pos</th>
+                          <th className="py-2 pr-3">Group / Team</th>
+                          <th className="py-2 pr-3">IGL</th>
+                          <th className="py-2 text-right">Kills</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {scrim.results.map((r, i) => (
+                          <tr
+                            key={r.joinId || `res-${i}`}
+                            className="border-b border-white/5 last:border-b-0"
+                          >
+                            <td className="font-mono-num py-2.5 pr-3 font-black text-amber-300">
+                              {getOrdinalShort(r.rank || i + 1)}
+                            </td>
+                            <td className="py-2.5 pr-3 font-bold text-white">
+                              {r.groupNumber ? `${getGroupLabel(r.groupNumber)} · ` : ''}
+                              {r.teamName}
+                            </td>
+                            <td className="py-2.5 pr-3 text-zinc-300">{r.playerName}</td>
+                            <td className="font-mono-num py-2.5 text-right font-bold text-emerald-400">
+                              {typeof r.kills === 'number' ? r.kills : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
+                )}
+
+                {/* Always-visible 1st–12th Group Slot Sheet */}
+                <div className="mt-5 border-t border-white/10 pt-4">
+                  <ScrimGroupsBoard
+                    scrimId={scrim.id}
+                    scrimTitle={scrim.name}
+                    scrimTime={scrim.time}
+                    currentUserUid={player?.uid}
+                    selectedGroup={isFormOpen ? selectedGroup : null}
+                    canSelectOpen={canBook}
+                    isAdmin={isAdmin}
+                    onSelectOpenGroup={(gNum) => openBookingFor(scrim, gNum)}
+                    onRemoveSlot={
+                      isAdmin && onRemoveSlot ? (slot) => onRemoveSlot(scrim.id, slot) : undefined
+                    }
+                    onCopy={onCopy}
+                    onSlotsUpdate={(list) =>
+                      setSlotsCache((prev) => ({...prev, [scrim.id]: list}))
+                    }
+                  />
                 </div>
-
-                {/* Inline Match Participants / 12 Groups Board */}
-                {activeTab === 'teams' && (
-                  <div className="mt-3">
-                    <MatchParticipantsList
-                      tourId={tour.id}
-                      currentUserUid={userUid}
-                      isGroupMatch={isGroupMatch}
-                    />
-                  </div>
-                )}
-
-                {/* Inline Match Results */}
-                {activeTab === 'results' && (
-                  <div className="mt-3 space-y-2 overflow-hidden rounded-xl border border-amber-400/35 bg-[#121210] p-3">
-                    <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2 text-xs">
-                      <span className="font-extrabold text-amber-300">Match Results</span>
-                      <span className="font-mono-num text-zinc-400">
-                        Prize Rs {tour.prize}
-                      </span>
-                    </div>
-
-                    {!tour.results || tour.results.length === 0 ? (
-                      <p className="py-2 text-center text-xs font-medium text-zinc-400">
-                        Result abhi publish nahi hua.
-                      </p>
-                    ) : (
-                      <div className="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
-                        {tour.results.map((r, rIdx) => {
-                          const isWinner = r.won || r.pkrWon > 0 || r.tokensSent > 0;
-                          const rankNum = r.rank && r.rank > 0 ? r.rank : rIdx + 1;
-                          const posLabel =
-                            rankNum === 1
-                              ? '1st'
-                              : rankNum === 2
-                                ? '2nd'
-                                : rankNum === 3
-                                  ? '3rd'
-                                  : `${rankNum}th`;
-                          return (
-                            <div
-                              key={r.joinId || `res-${rIdx}`}
-                              className={`flex min-w-0 items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
-                                isWinner
-                                  ? 'border-emerald-500/40 bg-[#101E19]'
-                                  : 'border-white/10 bg-[#17181E]'
-                              }`}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate font-extrabold text-white">
-                                  <span
-                                    className={`font-mono-num mr-1.5 ${
-                                      isWinner ? 'text-amber-300' : 'text-zinc-500'
-                                    }`}
-                                  >
-                                    {posLabel}
-                                  </span>
-                                  {r.teamName || r.playerName}
-                                </p>
-                                <p className="truncate text-[11px] text-zinc-300">
-                                  IGN: {r.playerName}
-                                  {r.playerInGameUid ? ` · UID ${r.playerInGameUid}` : ''}
-                                </p>
-                              </div>
-                              <div className="font-mono-num shrink-0 text-right">
-                                {isWinner ? (
-                                  <>
-                                    {r.pkrWon > 0 && (
-                                      <p className="font-black text-emerald-400">
-                                        +Rs {r.pkrWon}
-                                      </p>
-                                    )}
-                                    {r.tokensSent > 0 && (
-                                      <p className="text-[10px] font-bold text-amber-300">
-                                        +{r.tokensSent} Tok
-                                      </p>
-                                    )}
-                                  </>
-                                ) : (
-                                  <span className="text-[11px] text-zinc-500">Rs 0</span>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
               </article>
             );
           })}
         </div>
       )}
-
-      {/* Minimal Help & Download Bar */}
-      <section className="flex flex-col justify-between gap-3 rounded-2xl border border-white/10 bg-[#0D0F16] p-4 sm:flex-row sm:items-center">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <a
-            href={buildWhatsAppUrl(siteSettings.whatsappPrimary)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-[#041812] hover:bg-emerald-400"
-          >
-            <MessageCircle className="h-4 w-4 stroke-[2.5]" />
-            {siteSettings.whatsappPrimaryLabel || 'WhatsApp'}:{' '}
-            {formatPhoneDisplay(siteSettings.whatsappPrimary)}
-          </a>
-          <button
-            type="button"
-            onClick={() =>
-              void onCopy(
-                siteSettings.whatsappPrimary,
-                siteSettings.whatsappPrimaryLabel || 'WhatsApp #1',
-              )
-            }
-            className="inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-[#151822] px-3 text-xs font-bold text-zinc-200 hover:border-emerald-400"
-          >
-            <Copy className="h-3.5 w-3.5" />
-            Copy
-          </button>
-
-          {(siteSettings?.whatsappSecondary || '').trim() && (
-            <>
-              <a
-                href={buildWhatsAppUrl(siteSettings.whatsappSecondary)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25"
-              >
-                <MessageCircle className="h-4 w-4" />
-                {siteSettings.whatsappSecondaryLabel || 'Support #2'}:{' '}
-                {formatPhoneDisplay(siteSettings.whatsappSecondary)}
-              </a>
-              <button
-                type="button"
-                onClick={() =>
-                  void onCopy(
-                    siteSettings.whatsappSecondary,
-                    siteSettings.whatsappSecondaryLabel || 'WhatsApp #2',
-                  )
-                }
-                className="inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-[#151822] px-3 text-xs font-bold text-zinc-200 hover:border-emerald-400"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                Copy
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="w-full sm:w-auto sm:min-w-[240px]">
-          <PWAInstallButton variant="full" />
-        </div>
-      </section>
     </div>
   );
 };

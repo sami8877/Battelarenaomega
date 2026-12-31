@@ -6,6 +6,35 @@ interface ErrorBoundaryState {
   message: string;
 }
 
+function formatFriendlyErrorMessage(raw: string): string {
+  const text = (raw || '').trim();
+  if (!text) return 'Website reload karein — ek temporary error aaya hai.';
+  if (
+    /failed to fetch dynamically imported module|importing a module script failed|chunkloaderror|loading chunk/i.test(
+      text,
+    )
+  ) {
+    return 'Nayi update aayi hai. Neeche "Clear Cache & Open" button dabayein.';
+  }
+  if (/network|offline|failed to fetch/i.test(text)) {
+    return 'Internet connection check karein aur dobara reload karein.';
+  }
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as {error?: unknown};
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        if (/permission/i.test(parsed.error)) {
+          return 'Account verification refresh karne ke liye neeche Reload dabayein.';
+        }
+        return 'Temporary connection issue aaya hai. Reload karke dobara open karein.';
+      }
+    } catch {
+      return 'Temporary error aaya hai. Neeche "Clear Cache & Open" button dabayein.';
+    }
+  }
+  return 'Temporary error aaya hai. Neeche "Clear Cache & Open" button dabayein.';
+}
+
 export class ErrorBoundary extends React.Component<
   {children: React.ReactNode},
   ErrorBoundaryState
@@ -18,8 +47,12 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
-      message: error.message || 'An unexpected error occurred.',
+      message: formatFriendlyErrorMessage(error.message),
     };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('App ErrorBoundary caught:', error.message, info.componentStack);
   }
 
   private handleResetCacheAndReload = async () => {
@@ -32,10 +65,18 @@ export class ErrorBoundary extends React.Component<
         const keys = await caches.keys();
         await Promise.all(keys.map((k) => caches.delete(k)));
       }
+      window.sessionStorage.removeItem('zs_sw_reloaded_v4');
+      window.sessionStorage.removeItem('zs_preload_reloaded_v4');
     } catch {
       // Ignore cleanup errors and reload anyway
     }
-    window.location.reload();
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('_v', String(Date.now()));
+      window.location.replace(url.toString());
+    } catch {
+      window.location.reload();
+    }
   };
 
   render() {
@@ -59,7 +100,7 @@ export class ErrorBoundary extends React.Component<
                 className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-bold text-white"
               >
                 <RotateCcw className="h-4 w-4" />
-                Reload App
+                Reload Website
               </button>
               <button
                 type="button"

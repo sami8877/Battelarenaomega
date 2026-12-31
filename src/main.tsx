@@ -4,6 +4,58 @@ import App from './App.tsx';
 import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import './index.css';
 
+const RELOAD_GUARD_KEY = 'zs_sw_reloaded_v4';
+const PRELOAD_GUARD_KEY = 'zs_preload_reloaded_v4';
+
+async function recoverFromStaleAssetsOnce(): Promise<void> {
+  try {
+    if (window.sessionStorage.getItem(PRELOAD_GUARD_KEY)) return;
+    window.sessionStorage.setItem(PRELOAD_GUARD_KEY, '1');
+  } catch {
+    // Proceed without guard only if storage throws; avoid blind loops
+    return;
+  }
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {
+    // Ignore cleanup errors and reload fresh
+  }
+
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('_v', String(Date.now()));
+    window.location.replace(url.toString());
+  } catch {
+    window.location.reload();
+  }
+}
+
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  void recoverFromStaleAssetsOnce();
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event.reason;
+  const msg = reason instanceof Error ? reason.message : String(reason ?? '');
+  if (
+    /failed to fetch dynamically imported module|importing a module script failed|chunkloaderror|loading chunk/i.test(
+      msg,
+    )
+  ) {
+    event.preventDefault();
+    void recoverFromStaleAssetsOnce();
+  }
+});
+
 // Mount React immediately so Service Worker checks or restricted browsers/iframes
 // can never block or delay opening the app.
 const rootEl = document.getElementById('root');
@@ -31,7 +83,6 @@ window.addEventListener('load', () => {
       return;
     }
 
-    const RELOAD_GUARD_KEY = 'zs_sw_reloaded_v3';
     const updateSW = registerSW({
       immediate: true,
       onNeedRefresh() {
@@ -39,11 +90,14 @@ window.addEventListener('load', () => {
           if (window.sessionStorage.getItem(RELOAD_GUARD_KEY)) return;
           window.sessionStorage.setItem(RELOAD_GUARD_KEY, '1');
         } catch {
-          // Ignore sessionStorage restrictions
+          return;
         }
         void updateSW(true).catch(() => {
           // Ignore update error
         });
+      },
+      onRegisterError() {
+        // Ignore SW registration failures on restricted mobile Chrome / WebViews
       },
       onRegisteredSW(_swUrl, registration) {
         if (!registration) return;

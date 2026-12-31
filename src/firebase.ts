@@ -79,7 +79,6 @@ async function testConnection() {
   }
 }
 
-void testConnection();
 onAuthStateChanged(auth, (fbUser) => {
   if (fbUser) {
     void testConnection();

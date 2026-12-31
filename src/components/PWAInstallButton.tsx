@@ -1,6 +1,6 @@
 import React, {useState} from 'react';
 import {Download, Share2, X} from 'lucide-react';
-import {OMEGA_LOGO_URL} from '../data/initialData';
+import {BRAND_LOGO_URL} from '../data/initialData';
 import {usePWAInstall} from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -53,7 +53,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <img
-                  src={OMEGA_LOGO_URL}
+                  src={BRAND_LOGO_URL}
                   alt="Zero E-Sports Official App Icon"
                   className="h-14 w-14 rounded-xl border-2 border-[#FF6B00]/80 bg-[#0A0B0F] object-cover ring-1 ring-amber-400/40 shadow-lg shadow-[#FF6B00]/30"
                 />

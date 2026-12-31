@@ -1,415 +1,361 @@
-import React, {useMemo, useRef, useState} from 'react';
-import {Camera, CheckCircle2, LogOut, Save, Trophy} from 'lucide-react';
-import {DEFAULT_AVATAR_URL} from '../data/initialData';
-import type {JoinedTournament, Tournament, UserAccount} from '../types';
-import {PWAInstallButton} from './PWAInstallButton';
+import React, {useEffect, useMemo, useState} from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  LogOut,
+  Save,
+  ShieldCheck,
+  Trophy,
+} from 'lucide-react';
+import {
+  DEFAULT_AVATAR_URL,
+  getGroupLabel,
+  getOrdinalShort,
+} from '../data/initialData';
+import type {PlayerAccount, Scrim, ScrimJoin} from '../types';
 
 interface ProfileViewProps {
-  user: UserAccount;
-  tours: Tournament[];
-  joins: JoinedTournament[];
+  player: PlayerAccount | null;
+  isSignedIn: boolean;
+  scrims: Scrim[];
+  joins: ScrimJoin[];
+  onGoogleSignIn: () => Promise<boolean>;
   onSaveProfile: (params: {
-    name?: string;
+    name: string;
     inGameUid: string;
     team: string;
-    num?: string;
-  }) => Promise<void>;
-  onUpdateAvatar: (picDataUrl: string) => Promise<boolean | undefined>;
+    num: string;
+  }) => Promise<boolean>;
   onLogout: () => Promise<void>;
-  onOpenRoom: (joined: JoinedTournament) => void;
-  onOpenResult: (tournament: Tournament) => void;
-}
-
-async function compressAvatarFile(file: File): Promise<string> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => resolve(image);
-      image.onerror = () => reject(new Error('Could not load image'));
-      image.src = objectUrl;
-    });
-
-    const renderSquare = (size: number, quality: number): string => {
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return '';
-      const minDim = Math.min(img.width, img.height);
-      const sx = (img.width - minDim) / 2;
-      const sy = (img.height - minDim) / 2;
-      ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
-      return canvas.toDataURL('image/jpeg', quality);
-    };
-
-    let dataUrl = renderSquare(160, 0.72);
-    if (dataUrl.length > 40000) {
-      dataUrl = renderSquare(120, 0.55);
-    }
-    if (dataUrl.length > 42000) {
-      dataUrl = renderSquare(96, 0.45);
-    }
-    return dataUrl;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
+  onOpenRoom: (joined: ScrimJoin) => void;
+  onCopy: (value: string, label: string) => Promise<void> | void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
-  user,
-  tours,
+  player,
+  isSignedIn,
+  scrims,
   joins,
+  onGoogleSignIn,
   onSaveProfile,
-  onUpdateAvatar,
   onLogout,
   onOpenRoom,
-  onOpenResult,
+  onCopy,
 }) => {
-  const [name, setName] = useState(user.name);
-  const [num, setNum] = useState(user.num);
-  const [inGameUid, setInGameUid] = useState(user.inGameUid);
-  const [team, setTeam] = useState(user.team);
+  const [name, setName] = useState(player?.name || '');
+  const [team, setTeam] = useState(player?.team || '');
+  const [inGameUid, setInGameUid] = useState(player?.inGameUid || '');
+  const [num, setNum] = useState(player?.num || '');
   const [saving, setSaving] = useState(false);
-  const [uploadingDp, setUploadingDp] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const userJoins = useMemo(
-    () => joins.filter((j) => j.playerUid === user.uid),
-    [joins, user.uid],
-  );
+  useEffect(() => {
+    setName(player?.name || '');
+    setTeam(player?.team || '');
+    setInGameUid(player?.inGameUid || '');
+    setNum(player?.num || '');
+  }, [player?.name, player?.team, player?.inGameUid, player?.num]);
 
-  const totalTournaments = Math.max(user.joinsCount, userJoins.length);
-  const totalWins = user.wins;
-  const winRate =
-    totalTournaments > 0 ? ((totalWins / totalTournaments) * 100).toFixed(1) : '0.0';
-  const totalPkrWon = user.pkr;
+  const myJoins = useMemo(() => {
+    if (!player) return [];
+    return joins.filter((j) => j.playerUid === player.uid);
+  }, [joins, player]);
 
-  const xpTarget = 710;
-  const xpPercent = Math.min(Math.floor((user.xp / xpTarget) * 100), 100);
+  const scrimById = useMemo(() => {
+    const map = new Map<string, Scrim>();
+    scrims.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [scrims]);
 
-  const handleSave = async (e: React.FormEvent) => {
+  if (!isSignedIn || !player) {
+    return (
+      <div className="mx-auto max-w-lg rounded-2xl border border-white/10 bg-[#11131A] p-8 text-center arena-enter">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FF6B00]/15 text-[#FF8A3D]">
+          <ShieldCheck className="h-7 w-7" />
+        </div>
+        <h1 className="font-display mt-4 text-3xl font-black text-white">
+          Player Profile
+        </h1>
+        <p className="mt-2 text-sm text-zinc-300">
+          Apni IGL profile, Team Name, booked groups aur Room ID &amp; Password dekhne ke liye Google se sign in karein.
+        </p>
+        <button
+          type="button"
+          onClick={() => void onGoogleSignIn()}
+          className="mt-6 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-6 py-3 text-sm font-extrabold text-white shadow-lg shadow-[#FF6B00]/20 hover:brightness-110"
+        >
+          <ShieldCheck className="h-4 w-4" />
+          Sign in with Google
+        </button>
+      </div>
+    );
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
     setSaving(true);
     try {
-      await onSaveProfile({name, num, inGameUid, team});
+      await onSaveProfile({name, inGameUid, team, num});
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDpFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || uploadingDp) return;
-    setUploadingDp(true);
-    try {
-      const compressed = await compressAvatarFile(file);
-      if (compressed) {
-        await onUpdateAvatar(compressed);
-      }
-    } finally {
-      setUploadingDp(false);
-    }
-  };
-
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 arena-enter">
-      {/* Left Column: Player Card + Stats + XP */}
-      <div className="space-y-6 lg:col-span-5">
-        <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6 text-center">
-          <div className="relative mx-auto inline-block">
+      {/* Left: Profile Card & Edit Form */}
+      <section className="rounded-2xl border border-white/10 bg-[#11131A] p-6 lg:col-span-5">
+        <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-5">
+          <div className="flex min-w-0 items-center gap-3.5">
             <img
-              src={user.pic || DEFAULT_AVATAR_URL}
-              alt={`${user.name} player avatar`}
+              src={player.pic || DEFAULT_AVATAR_URL}
+              alt={player.name}
               referrerPolicy="no-referrer"
-              className="arena-glow-gold h-28 w-28 rounded-full border-2 border-amber-400 object-cover"
+              className="h-14 w-14 shrink-0 rounded-2xl border border-white/15 bg-[#0D0F16] object-cover"
             />
-            <button
-              type="button"
-              disabled={uploadingDp}
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Change profile picture"
-              className="absolute bottom-0 right-0 flex h-9 w-9 items-center justify-center rounded-full border-2 border-[#13151D] bg-[#FF6B00] text-white shadow-md transition-transform hover:scale-105 disabled:opacity-60"
-            >
-              <Camera className="h-4 w-4" />
-            </button>
-          </div>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            onChange={(e) => void handleDpFileChange(e)}
-            className="sr-only"
-          />
-
-          <div className="mt-3">
-            <button
-              type="button"
-              disabled={uploadingDp}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-[#191C26] px-4 py-1.5 text-xs font-extrabold text-white transition-colors hover:border-[#FF6B00] disabled:opacity-60"
-            >
-              <Camera className="h-3.5 w-3.5 text-amber-300" />
-              {uploadingDp ? 'Updating DP...' : 'Change DP'}
-            </button>
-          </div>
-
-          <h2 className="font-display mt-3 text-2xl font-extrabold text-white">
-            {user.name}
-          </h2>
-          <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Verified Cloud Player
-          </p>
-          <p className="mt-2 text-xs font-semibold text-zinc-300">
-            {totalTournaments === 0
-              ? 'New Arena Player · Matches khel kar apna record banayein'
-              : `${totalTournaments} Matches Played · ${totalWins} Jeete`}
-          </p>
-
-          <div className="mt-5 grid grid-cols-2 gap-3 text-left">
-            <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-              <span className="block text-xs font-bold text-zinc-300">Win Rate</span>
-              <span className="font-mono-num mt-1 block text-lg font-extrabold text-white">
-                {winRate}%
-              </span>
-              <span className="mt-0.5 block text-[11px] font-semibold text-zinc-400">
-                Jeet ka hisab
-              </span>
-            </div>
-            <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-              <span className="block text-xs font-bold text-zinc-300">
-                Tournaments Khele
-              </span>
-              <span className="font-mono-num mt-1 block text-lg font-extrabold text-white">
-                {totalTournaments}
-              </span>
-              <span className="mt-0.5 block text-[11px] font-semibold text-zinc-400">
-                Kul matches joined
-              </span>
-            </div>
-            <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-              <span className="block text-xs font-bold text-zinc-300">
-                Kitne Jeete
-              </span>
-              <span className="font-mono-num mt-1 block text-lg font-extrabold text-amber-300">
-                {totalWins}
-              </span>
-              <span className="mt-0.5 block text-[11px] font-semibold text-zinc-400">
-                Verified wins
-              </span>
-            </div>
-            <div className="rounded-xl border border-white/10 bg-[#191C26] p-3.5">
-              <span className="block text-xs font-bold text-zinc-300">PKR Jeete</span>
-              <span className="font-mono-num mt-1 block text-lg font-extrabold text-emerald-400">
-                Rs {totalPkrWon.toLocaleString()}
-              </span>
-              <span className="mt-0.5 block text-[11px] font-semibold text-zinc-400">
-                Naye player Rs 0
-              </span>
+            <div className="min-w-0">
+              <h1 className="font-display truncate text-2xl font-black text-white">
+                {player.name}
+              </h1>
+              <p className="truncate text-xs font-medium text-zinc-400">
+                {player.gmail}
+              </p>
             </div>
           </div>
 
-          <div className="mt-5 text-left">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-zinc-300">Maujooda Progress</span>
-              <span className="font-mono-num font-bold text-amber-300">
-                {user.xp} / {xpTarget} XP · {xpPercent}%
-              </span>
-            </div>
-            <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-[#191C26]">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-[#FF7A00] to-amber-400 transition-all duration-300"
-                style={{width: `${xpPercent}%`}}
-              />
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => void onLogout()}
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-[#181B25] px-3 py-2 text-xs font-bold text-zinc-200 hover:text-white"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Logout
+          </button>
+        </div>
 
-          <div className="mt-5">
-            <PWAInstallButton variant="full" />
-          </div>
-        </section>
-      </div>
-
-      {/* Right Column: Identity Settings + My Tournaments */}
-      <div className="space-y-6 lg:col-span-7">
-        <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
+        {/* Clean Stats Row */}
+        <div className="mt-4 grid grid-cols-2 gap-3 border-b border-white/10 pb-5">
           <div>
-            <h2 className="font-display text-2xl font-extrabold text-white">
-              Pehchan
-            </h2>
-            <p className="mt-1 text-xs font-semibold text-zinc-300">
-              Apna In-Game Naam, UID, Mobile Number aur DP yahan se update karein
+            <p className="text-[11px] font-semibold text-zinc-400">Scrims Joined</p>
+            <p className="font-mono-num text-2xl font-black text-white">
+              {Math.max(myJoins.length, player.joinsCount)}
             </p>
           </div>
+          <div>
+            <p className="text-[11px] font-semibold text-zinc-400">Saved Team</p>
+            <p className="truncate text-lg font-extrabold text-[#FF8A3D]">
+              {player.team || 'Not set'}
+            </p>
+          </div>
+        </div>
 
-          <form onSubmit={handleSave} className="mt-4 space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label
-                  htmlFor="profile-name"
-                  className="block text-xs font-bold text-zinc-300"
-                >
-                  In-Game Naam
-                </label>
-                <input
-                  id="profile-name"
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-sm text-white focus:border-[#FF6B00] focus:outline-none"
-                />
-              </div>
+        {/* Edit Profile Form */}
+        <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
+          <p className="text-xs font-extrabold text-zinc-200">
+            Update IGL Profile
+          </p>
 
-              <div>
-                <label
-                  htmlFor="profile-num"
-                  className="block text-xs font-bold text-zinc-300"
-                >
-                  Mobile Number
-                </label>
-                <input
-                  id="profile-num"
-                  type="tel"
-                  value={num}
-                  onChange={(e) => setNum(e.target.value)}
-                  placeholder="03XX XXXXXXX (Optional)"
-                  className="font-mono-num mt-1.5 min-h-[44px] w-full rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label
-                  htmlFor="profile-uid"
-                  className="block text-xs font-bold text-zinc-300"
-                >
-                  In-Game UID
-                </label>
-                <input
-                  id="profile-uid"
-                  type="text"
-                  value={inGameUid}
-                  onChange={(e) => setInGameUid(e.target.value)}
-                  placeholder="In-Game UID likhein"
-                  className="font-mono-num mt-1.5 min-h-[44px] w-full rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="profile-team"
-                  className="block text-xs font-bold text-zinc-300"
-                >
-                  Team Name
-                </label>
-                <input
-                  id="profile-team"
-                  type="text"
-                  value={team}
-                  onChange={(e) => setTeam(e.target.value)}
-                  placeholder="Team Name"
-                  className="mt-1.5 min-h-[44px] w-full rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <span className="block text-xs font-bold text-zinc-300">
-                Verified Google Account
-              </span>
-              <div className="mt-1.5 flex min-h-[44px] items-center rounded-xl border border-white/10 bg-[#191C26] px-3.5 py-2.5 text-xs text-zinc-400">
-                <span className="truncate">{user.gmail || '-'}</span>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-3 pt-1 sm:flex-row">
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-xs font-extrabold text-white disabled:opacity-60"
-              >
-                <Save className="h-4 w-4" />
-                {saving ? 'Saving...' : 'Changes Save Karein'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void onLogout()}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-white/15 bg-[#191C26] px-5 py-2.5 text-xs font-bold text-zinc-200 transition-colors hover:border-red-500/60 hover:text-red-300"
-              >
-                <LogOut className="h-4 w-4" />
-                Logout
-              </button>
-            </div>
-          </form>
-        </section>
-
-        {/* My Joined Tournaments */}
-        <section className="arena-edge-glow rounded-2xl border border-white/15 bg-[#13151D] p-6">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="font-display text-2xl font-extrabold text-white">
-              Meri Tournaments
-            </h2>
-            <Trophy className="h-5 w-5 text-amber-300" />
+          <div>
+            <label
+              htmlFor="prof-name"
+              className="block text-xs font-bold text-zinc-300"
+            >
+              IGL Name
+            </label>
+            <input
+              id="prof-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Apna IGL Name"
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3.5 py-2 text-base font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none sm:text-sm"
+            />
           </div>
 
-          {userJoins.length === 0 ? (
-            <p className="mt-3 text-xs font-semibold text-zinc-300">
-              Abhi koi tournament join nahi ki. Home tab se koi room join karein.
+          <div>
+            <label
+              htmlFor="prof-team"
+              className="block text-xs font-bold text-zinc-300"
+            >
+              Default Team Name
+            </label>
+            <input
+              id="prof-team"
+              type="text"
+              value={team}
+              onChange={(e) => setTeam(e.target.value)}
+              placeholder="e.g. Zero Squad"
+              className="mt-1 min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3.5 py-2 text-base font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none sm:text-sm"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="prof-uid"
+              className="block text-xs font-bold text-zinc-300"
+            >
+              Free Fire UID
+            </label>
+            <input
+              id="prof-uid"
+              type="text"
+              value={inGameUid}
+              onChange={(e) => setInGameUid(e.target.value)}
+              placeholder="e.g. 512098441"
+              className="font-mono-num mt-1 min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3.5 py-2 text-base font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none sm:text-sm"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="prof-phone"
+              className="block text-xs font-bold text-zinc-300"
+            >
+              WhatsApp / Mobile (Optional)
+            </label>
+            <input
+              id="prof-phone"
+              type="tel"
+              value={num}
+              onChange={(e) => setNum(e.target.value)}
+              placeholder="03XX XXXXXXX"
+              className="font-mono-num mt-1 min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0D0F16] px-3.5 py-2 text-base font-semibold text-white placeholder:text-zinc-500 focus:border-[#FF6B00] focus:outline-none sm:text-sm"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#FF7A00] to-[#FF3D00] px-5 py-2.5 text-sm font-extrabold text-white hover:brightness-110 disabled:opacity-60"
+          >
+            <Save className="h-4 w-4" />
+            {saving ? 'Saving...' : 'Save Profile'}
+          </button>
+        </form>
+      </section>
+
+      {/* Right: My Booked Daily Scrims */}
+      <section className="rounded-2xl border border-white/10 bg-[#11131A] p-6 lg:col-span-7">
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-4">
+          <h2 className="font-display text-2xl font-black text-white">
+            My Joined Scrims
+          </h2>
+          <span className="font-mono-num text-xs font-bold text-zinc-400">
+            {myJoins.length} Active
+          </span>
+        </div>
+
+        {myJoins.length === 0 ? (
+          <div className="py-12 text-center">
+            <Trophy className="mx-auto h-10 w-10 text-zinc-600" />
+            <p className="mt-3 text-sm font-bold text-white">
+              Abhi koi scrim join nahi kiya
             </p>
-          ) : (
-            <div className="mt-4 divide-y divide-white/10">
-              {userJoins.map((j) => {
-                const matchedTour = tours.find((t) => t.id === j.tourId);
-                return (
-                  <div
-                    key={j.id}
-                    className="flex flex-col justify-between gap-3 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center"
-                  >
-                    <div>
-                      <p className="text-sm font-extrabold text-white">{j.tour}</p>
-                      <p className="mt-0.5 text-xs font-semibold text-zinc-300">
-                        {j.type} · {j.time} ·{' '}
-                        <span className="font-mono-num font-extrabold text-amber-300">
-                          {j.settled
-                            ? `Result: Rs ${j.payoutAmount ?? 0}${
-                                (j.payoutTokens ?? 0) > 0
-                                  ? ` · +${j.payoutTokens} Tokens`
-                                  : ''
-                              }`
-                            : `Prize Rs ${j.prize}`}
+            <p className="mt-1 text-xs text-zinc-400">
+              Daily Scrims tab mein ja kar 1st se 12th Group mein apna slot book karein.
+            </p>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            {myJoins.map((joined) => {
+              const liveScrim = scrimById.get(joined.tourId);
+              const roomId = liveScrim?.roomId || joined.roomId;
+              const roomPass = liveScrim?.roomPass || joined.roomPass;
+              const myResult = liveScrim?.results.find(
+                (r) =>
+                  r.joinId === joined.id ||
+                  (r.groupNumber && r.groupNumber === joined.groupNumber),
+              );
+
+              return (
+                <article
+                  key={joined.id}
+                  className="rounded-xl border border-white/10 bg-[#161923] p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {getGroupLabel(joined.groupNumber || 1)}
+                        <span aria-hidden="true" className="text-zinc-600">
+                          ·
                         </span>
+                        <span className="text-zinc-300">{joined.time}</span>
+                      </p>
+                      <h3 className="mt-1 text-base font-extrabold text-white">
+                        {joined.tour}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-zinc-300">
+                        Team: <span className="font-bold text-white">{joined.teamName}</span> · IGL:{' '}
+                        {joined.playerName}
                       </p>
                     </div>
-                    <div className="flex flex-wrap shrink-0 items-center gap-2">
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenRoom(joined)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      Room Details
+                    </button>
+                  </div>
+
+                  {roomId && roomPass ? (
+                    <div className="mt-3 grid grid-cols-1 gap-2 border-t border-white/10 pt-3 sm:grid-cols-2">
                       <button
                         type="button"
-                        onClick={() => onOpenRoom(j)}
-                        className="min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25"
+                        onClick={() => void onCopy(roomId, 'Room ID')}
+                        className="flex min-h-[42px] items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0D0F16] px-3 py-2 text-left hover:border-[#FF6B00]"
                       >
-                        {j.settled ? 'View Room' : 'Room Details'}
+                        <div>
+                          <span className="block text-[10px] font-bold text-zinc-400">
+                            Room ID
+                          </span>
+                          <span className="font-mono-num text-sm font-black text-white">
+                            {roomId}
+                          </span>
+                        </div>
+                        <Copy className="h-3.5 w-3.5 text-zinc-400" />
                       </button>
-                      {matchedTour && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenResult(matchedTour)}
-                          className="min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25"
-                        >
-                          Result
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => void onCopy(roomPass, 'Room Password')}
+                        className="flex min-h-[42px] items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0D0F16] px-3 py-2 text-left hover:border-[#FF6B00]"
+                      >
+                        <div>
+                          <span className="block text-[10px] font-bold text-zinc-400">
+                            Password
+                          </span>
+                          <span className="font-mono-num text-sm font-black text-amber-300">
+                            {roomPass}
+                          </span>
+                        </div>
+                        <Copy className="h-3.5 w-3.5 text-zinc-400" />
+                      </button>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      </div>
+                  ) : (
+                    <p className="mt-3 border-t border-white/10 pt-2.5 text-xs font-medium text-amber-300">
+                      Room ID &amp; Password match se pehle yahan aa jayega.
+                    </p>
+                  )}
+
+                  {myResult && (
+                    <p className="mt-2.5 border-t border-white/10 pt-2 text-xs font-bold text-amber-300">
+                      Result: {getOrdinalShort(myResult.rank)} Position
+                      {typeof myResult.kills === 'number'
+                        ? ` · ${myResult.kills} Kills`
+                        : ''}
+                    </p>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

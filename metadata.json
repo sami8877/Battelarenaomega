@@ -1,6 +1,6 @@
 {
   "name": "Zero E-Sports Official",
-  "description": "Zero E-Sports Official — Mobile esports tournament arena for Free Fire BR, BR Duo, League Room, Scrim, Clash Squad, and Lone Wolf players with 3 Matches Free and PKR rewards.",
+  "description": "Zero E-Sports Official Daily Scrims — live 12-group Free Fire scrims (1st to 12th Group), player profiles, Room ID & Password updates, results, and Owner/Second Admin panels.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

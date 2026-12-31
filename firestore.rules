@@ -80,10 +80,13 @@ service cloud.firestore {
     }
 
     function matchesConfiguredSecondAdminPasscode(passcode) {
-      return (!exists(/databases/$(database)/documents/settings/secondAdminSecret) && passcode == '123456') ||
+      return (!exists(/databases/$(database)/documents/settings/secondAdminSecret) && passcode == '00786') ||
         (exists(/databases/$(database)/documents/settings/secondAdminSecret) &&
-          ((get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode == '82600' && passcode == '123456') ||
+          (((get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode == '82600' ||
+             get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode == '123456') &&
+            passcode == '00786') ||
            (get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode != '82600' &&
+            get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode != '123456' &&
             passcode == get(/databases/$(database)/documents/settings/secondAdminSecret).data.passcode)));
     }
 
@@ -535,6 +538,18 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /settings/ownerSecret {
+      allow read: if isOwnerAdmin();
+      allow create, update: if isOwnerAdmin() &&
+        incoming().keys().hasAll(['passcode', 'updatedAt']) &&
+        incoming().keys().hasOnly(['passcode', 'updatedAt']) &&
+        incoming().passcode is string &&
+        incoming().passcode.size() >= 4 &&
+        incoming().passcode.size() <= 20 &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
     // Owner-controlled public payment & WhatsApp contact numbers (non-PII business info)
     match /settings/siteContact {
       allow get: if true;
@@ -630,10 +645,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Public tournaments list
+    // Public Daily Scrims list (readable on any phone/laptop even before login)
     match /tournaments/{tourId} {
-      allow get: if isVerifiedUser() && isValidId(tourId);
-      allow list: if isVerifiedUser();
+      allow get: if isValidId(tourId);
+      allow list: if true;
       allow create: if isAdmin() &&
         isValidId(tourId) &&
         isValidTournament(incoming()) &&
@@ -684,8 +699,8 @@ service cloud.firestore {
 
       // Atomic 1-IGL-per-group slot lock (group_1 .. group_12) for Scrim and League Room
       match /groups/{groupId} {
-        allow get: if isVerifiedUser() && isValidId(tourId) && isValidId(groupId);
-        allow list: if isVerifiedUser() && isValidId(tourId);
+        allow get: if isValidId(tourId) && isValidId(groupId);
+        allow list: if isValidId(tourId);
         allow create: if isVerifiedUser() &&
           isValidId(tourId) &&
           isValidId(groupId) &&
